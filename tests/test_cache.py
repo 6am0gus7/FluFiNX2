@@ -70,4 +70,29 @@ class Cache(unittest.TestCase):
         struct.pack_into('<I',toc,pool-4,1);toc[pool:]=b'test'
         h=bytearray(128);h[:4]=b'NUP\1';struct.pack_into('<QQ',h,8,128,len(toc));h[24:56]=hashlib.sha256(toc).digest();struct.pack_into('<QQI',h,56,128+len(toc),128+len(toc),1)
         self.source.write_bytes(bytes(h+toc));out=self.run_cache(ok=False);self.assertIn('Invalid payload offset/codec',out)
+    def test_multibase_sw2_romfs_overlays_sw1_when_sw2_first(self):
+        sw2_data=b'2'*200000;sw1_data=b'1'*200000
+        def rle(d):
+            fr=b'\x28\xb5\x2f\xfd\xa0'+struct.pack('<I',len(d))
+            for at in range(0,len(d),128*1024):
+                n=min(128*1024,len(d)-at);fr+=((n<<3)|2|int(at+n==len(d))).to_bytes(3,'little')+d[:1]
+            return fr
+        f2,f1=rle(sw2_data),rle(sw1_data)
+        # Package 0 = 04... (SW2 base), Package 1 = 01... (SW1 base), both containing RomFS file "test".
+        # SW2 must overlay SW1 so only sw2_data is cached.
+        for t0,t1 in [(0x0400f00000001001,0x0100f00000001000),(0x0400f00000001001,0x0400f00000001000)]:
+            toc=bytearray(0x30+2*0x40+2*0x18+2*0x50+2*4+4);toc[:4]=b'TOC\1';pool=len(toc)-4
+            struct.pack_into('<IQQQQ',toc,4,2,2,2,pool,4)
+            struct.pack_into('<QIIIIBB',toc,0x30,t0,0,0xffffffff,0,0,0,0)
+            struct.pack_into('<QIIIIBB',toc,0x70,t1,1,0xffffffff,1,0,0,0)
+            struct.pack_into('<IIII',toc,0xb0,0,0,0,1)
+            struct.pack_into('<IIII',toc,0xc8,0,0,1,1)
+            blob=0x80+len(toc)
+            f0=0xe0;struct.pack_into('<IIQQQ',toc,f0,0,4,len(sw2_data),blob,len(f2));toc[f0+32:f0+64]=hashlib.sha256(sw2_data).digest();toc[f0+64]=1
+            f1o=f0+0x50;struct.pack_into('<IIQQQ',toc,f1o,0,4,len(sw1_data),blob+len(f2),len(f1));toc[f1o+32:f1o+64]=hashlib.sha256(sw1_data).digest();toc[f1o+64]=1
+            struct.pack_into('<II',toc,pool-8,2,3);toc[pool:]=b'test'
+            h=bytearray(128);h[:4]=b'NUP\1';struct.pack_into('<QQ',h,8,128,len(toc));h[24:56]=hashlib.sha256(toc).digest();struct.pack_into('<QQI',h,56,blob,blob+len(f2)+len(f1),2)
+            self.source.write_bytes(bytes(h+toc)+f2+f1);self.run_cache()
+            self.assertEqual((self.cache/hashlib.sha256(sw2_data).hexdigest()/'0000.bin').read_bytes(),sw2_data)
+            self.assertFalse((self.cache/hashlib.sha256(sw1_data).hexdigest()).exists())
 if __name__=='__main__':unittest.main()

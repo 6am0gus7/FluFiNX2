@@ -5,7 +5,7 @@ Validation results apply to the specific titles, host/donor titles, and versions
 ## Switch 2 (NUP — Generic Loader)
 
 > [!NOTE]
-> Community-validated with **Mario Kart World** as host title: *Pokopia*, *The Legend of Zelda: Ocarina of Time*, *Donkey Kong Bananza*, *Fast Fusion*, *Super Mario Bros. Wonder*, *Kirby Air Riders*, *Star Fox*, *Mario Tennis Fever*, *Kirby and the Forgotten Land SW2*, *Yoshi and the Mysterious Book*, *Stellar Blade*, *ELDEN RING Tarnished Edition*, and *Cyberpunk 2077: Ultimate Edition* (LZ4B).
+> Community-validated with **Mario Kart World** as host title: *Pokopia*, *The Legend of Zelda: Ocarina of Time*, *Donkey Kong Bananza*, *Fast Fusion*, *Super Mario Bros. Wonder*, *Kirby Air Riders*, *Star Fox*, *Mario Tennis Fever*, *Kirby and the Forgotten Land SW2*, *Yoshi and the Mysterious Book*, *Stellar Blade*, *ELDEN RING Tarnished Edition*, *Xenoblade Chronicles: Definitive Edition SW2*, and *Cyberpunk 2077: Ultimate Edition* (LZ4B).
 
 | Title | Format | Status | Version | Notes |
 |---|---|---|---|---|
@@ -39,7 +39,7 @@ Validation results apply to the specific titles, host/donor titles, and versions
 | **Super Mario Odyssey (Nintendo Switch 2 Edition)** | NUP | Working | 0.0.45 | Validated on console over *Split Fiction*. |
 | **Resident Evil Requiem** | Split NUP | Working | 0.0.45 | Validated on console (`0400a58024718000`, 8-part split NUP) over *Pokémon Legends: Arceus*. |
 | **Lies of P** | NUP | Working | 0.0.45 | Validated on console over *Split Fiction*. |
-| **Xenoblade Chronicles: Definitive Edition (Nintendo Switch 2 Edition)** | Split NUP | Not working yet | 0.0.35 | Hybrid Switch 2 Edition (`0400ff500e34a001`, v2.0.0) using Switch 1 `nvdrv` graphics, `96 MB` System Resource, and a `20.4 GB` `add-on content 1` package: `nvdrv` is refused on Switch 2 hosts, hangs after `nv::InitializeGraphics` on Switch 1 hosts in direct loader, and closes on launch via LayeredFS over standard Switch 1 donors (`16 MB` SysRes). |
+| **Xenoblade Chronicles: Definitive Edition (Nintendo Switch 2 Edition)** | NUP | Working | 0.0.45+ | Validated on console over *Mario Kart World* (`0400ff500e34a001`, v2.0.0, Automatic memory; gameplay, audio, rumble, `20.4 GB` `add-on content 1` upgrade pack, and saving/loading across boots) after fixing multi-program NUP layer ordering so Switch 2 Program 1 (`04...001`, 6 modules, `64 MB` Remote Memory / `96 MB` System Resource) layers over Program 0 (`04...000`, 3 Switch 1 `nvdrv` modules). |
 | **Cyberpunk 2077: Ultimate Edition** | Split NUP (LZ4B) | Working | 0.0.39 | Community-reported working via Direct Loader over *Mario Kart World* and *Hogwarts Legacy (SW2 Edition)* (`0400ddb020648000`, Automatic memory; thanks to `@yavahe`) when repacked as **LZ4B** (or uncompressed `.nup`) to keep extra RAM free; standard Zstd `.nup` runs out of memory during NVN init, and requires a host with ≥128 MB Remote Memory / ≥64 MB System Resource. |
 
 ## Switch 1 (NSP / XCI / NSZ / SW1 NUP — Experimental LayeredFS)

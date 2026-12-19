@@ -50,10 +50,13 @@ class Archive {
         }
         active.erase(dir);
     }
+    static uint32_t pkg_rank(uint64_t tid) {
+        return (uint32_t((tid >> 56) == 0x04) << 4) | (tid ? uint32_t(tid & 0xFu) : 0u);
+    }
     uint64_t application_title()const {
         bool base=false;uint64_t title=0;
         for(auto p:inv_.packages)if(p.kind==0){
-            if(!base||((p.title>>56)==0x04&&(title>>56)!=0x04)){title=p.title;base=true;}
+            if(!base||pkg_rank(p.title)>pkg_rank(title)){title=p.title;base=true;}
         }
         if(base)return title;
         // Match the generic runtime: a self-contained kind=1 package can be opened
@@ -97,7 +100,8 @@ public:
             auto dir=le(toc_.data()+0x30+i*0x40+12,4);if(dir==0xffffffff)continue;
             std::map<std::string,uint64_t> entries;std::set<uint32_t> active;walk(uint32_t(dir),"",active,entries);
             if(!entries.count("main"))continue;
-            const bool better=!found||(p.kind!=selected.kind?p.kind>selected.kind:(p.version!=selected.version?p.version>selected.version:(p.title>>56)==0x04&&(selected.title>>56)!=0x04));
+            const uint32_t pr=pkg_rank(p.title),sr=pkg_rank(selected.title);
+            const bool better=!found||(pr!=sr?pr>sr:(p.kind!=selected.kind?p.kind>selected.kind:p.version>selected.version));
             if(better){selected=p;chosen=std::move(entries);found=true;}
         }
         if(!found)bad("No main module in matching program packages");
@@ -159,7 +163,7 @@ public:
         std::vector<size_t> layers;const uint64_t title=application_title();
         for(size_t i=0;i<inv_.packages.size();++i){auto p=inv_.packages[i];if(p.kind<=1 && matches_base(p.title,title))layers.push_back(i);}
         if(layers.size()>16)bad("More than sixteen base/update layers are not supported by the current runtime");
-        std::stable_sort(layers.begin(),layers.end(),[&](size_t a,size_t b){auto x=inv_.packages[a],y=inv_.packages[b];return x.kind!=y.kind?x.kind<y.kind:x.version<y.version;});
+        std::stable_sort(layers.begin(),layers.end(),[&](size_t a,size_t b){auto x=inv_.packages[a],y=inv_.packages[b];const uint32_t xr=pkg_rank(x.title),yr=pkg_rank(y.title);return xr!=yr?xr<yr:(x.kind!=y.kind?x.kind<y.kind:x.version<y.version);});
         std::map<std::string,uint64_t> result;
         for(auto i:layers){auto dir=le(toc_.data()+0x30+i*0x40+16,4);if(dir==0xffffffff)continue;
             std::map<std::string,uint64_t> entries;std::set<uint32_t> active;walk(uint32_t(dir),"",active,entries);

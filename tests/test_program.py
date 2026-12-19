@@ -140,4 +140,20 @@ class Program(unittest.TestCase):
     def test_excessive_bss_over_2gib_rejected(self):
         raw,_=nso();raw=bytearray(raw);struct.pack_into('<I',raw,0x3c,2048*1024*1024)
         self.assertIn('outside preparation limits',self.run_program(nup([(0,0,{'main':bytes(raw)})]),ok=False))
+    def test_multibase_sw2_wins_regardless_of_order(self):
+        raw,sha=nso()
+        for titles,pkgs in [
+            ((0x0400000000000001,0x0100000000000000),[(0,0,{'main':raw}),(0,0,{'main':b'bad sw1'})]),
+            ((0x0100000000000000,0x0400000000000001),[(0,0,{'main':b'bad sw1'}),(0,0,{'main':raw})]),
+            ((0x0400000000000001,0x0400000000000000),[(0,0,{'main':raw}),(0,0,{'main':b'bad prog0'})]),
+            ((0x0400000000000000,0x0400000000000001),[(0,0,{'main':b'bad prog0'}),(0,0,{'main':raw})]),
+            ((0x0400000000000001,0x0100000000000800),[(0,0,{'main':raw}),(1,65536,{'main':b'bad sw1 upd'})]),
+            ((0x0400000000000001,0x0400000000000800),[(0,0,{'main':raw}),(1,65536,{'main':b'bad prog0 upd'})]),
+        ]:
+            blob=bytearray(nup(pkgs))
+            for i,tid in enumerate(titles):struct.pack_into('<Q',blob,0x80+0x30+i*0x40,tid)
+            size=struct.unpack_from('<Q',blob,16)[0];blob[24:56]=hashlib.sha256(blob[128:128+size]).digest()
+            out=self.run_program(bytes(blob))
+            self.assertIn('title=400000000000001',out)
+            self.assertIn(sha,out)
 if __name__=='__main__':unittest.main()

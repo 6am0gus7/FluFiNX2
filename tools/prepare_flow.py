@@ -36,6 +36,48 @@ def prepare():
 '''+s[b:]
     s=s.replace('    return true;\n}\n\n} // namespace Nup','    return true;\n    } catch (const std::exception& e) { error=e.what(); return false; }\n}\n\n} // namespace Nup')
     (out/n).write_text(s,encoding='utf-8',newline='\n')
+    # Prefer Switch 2 / higher program index (04...001) over Switch 1 / Program 0 (01... / 04...000) in multi-program NUPs.
+    patch(n,
+'''    for (const Package& pk : packages) {
+        if (pk.kind == 0 && !game) {
+            game = &pk;
+        } else if (pk.kind == 1) {
+            ++out.updates;
+            if (!update || pk.version > update->version) {
+                update = &pk;
+            }
+        } else if (pk.kind == 2) {
+            ++out.addons;
+        }
+    }
+    if (!game && !update) {
+        error = "it has no game in it (only added content)";
+        return false;
+    }
+    const Package* newest = update ? update : game;''',
+'''    const auto pkg_rank = [](u64 tid) -> u32 {
+        return (static_cast<u32>((tid >> 56) == 0x04) << 4) | (tid ? static_cast<u32>(tid & 0xFu) : 0u);
+    };
+    for (const Package& pk : packages) {
+        const u32 pr = pkg_rank(pk.title);
+        if (pk.kind == 0) {
+            if (!game || pr > pkg_rank(game->title)) {
+                game = &pk;
+            }
+        } else if (pk.kind == 1) {
+            ++out.updates;
+            if (!update || (pr != pkg_rank(update->title) ? pr > pkg_rank(update->title) : pk.version > update->version)) {
+                update = &pk;
+            }
+        } else if (pk.kind == 2) {
+            ++out.addons;
+        }
+    }
+    if (!game && !update) {
+        error = "it has no game in it (only added content)";
+        return false;
+    }
+    const Package* newest = (update && (!game || pkg_rank(update->title) >= pkg_rank(game->title))) ? update : game;''')
     n='menu/source/library.h'
     for before,after in [('"nx2-flow"','"N Launcher"'),('"/nx2-flow"','"/switch/n-launcher"'),('"/nx2-flow/games"','"/switch/n-launcher/input"'),('"/nx2-flow/covers"','"/switch/n-launcher/covers"'),('"/nx2-flow/cache"','"/switch/n-launcher/cache"'),('"/nx2-flow/menu.cfg"','"/switch/n-launcher/menu.cfg"'),('"/switch/nx2-flow/nx2-flow.nro"','"/switch/n-launcher/n-launcher.nro"'),('"/switch/nx2-flow/nx2-game.nro"','"/switch/n-launcher/.runtime/n-launcher-game.nro"'),('std::uint64_t size{};','std::uint64_t size{};\n    std::size_t parts{};\n    std::string format{"nup"};\n    bool is_switch1{};\n    std::string update_path;\n    std::string update_version;\n    std::vector<std::string> dlc_paths;')]: patch(n,before,after)
     n='menu/source/library.cpp'

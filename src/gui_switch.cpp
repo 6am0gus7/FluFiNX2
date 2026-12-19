@@ -205,7 +205,9 @@ void work(void* arg){
                 if(tid.empty()){
                     auto inv=nx2link::inspect(input);
                     uint64_t btid=0;
-                    for(const auto& p:inv.packages)if(p.kind<=1){btid=p.title;if(p.kind==0)break;}
+                    auto rank=[](uint64_t t){return (uint32_t((t>>56)==0x04)<<4)|(t?uint32_t(t&0xFu):0u);};
+                    for(const auto& p:inv.packages)if(p.kind==0&&p.title){if(!btid||rank(p.title)>rank(btid))btid=p.title;}
+                    if(!btid)for(const auto& p:inv.packages)if(p.kind==1&&p.title){if(!btid||rank(p.title)>rank(btid))btid=p.title;}
                     if(!btid)throw std::runtime_error(job.tr("Title ID indisponível no NUP","Title ID unavailable in NUP"));
                     char hex[20];std::snprintf(hex,sizeof hex,"%016llx",static_cast<unsigned long long>(btid));tid=hex;
                 }

@@ -246,6 +246,63 @@ static int module_load(unsigned k, const char *name, u64 file, const char *patch
                 nx2_log("[mods] sdmc:%s: %u files laid over the game's own, %u more that the game hasn't\\n", folder, (u64)roms[0].replaced, (u64)roms[0].added);
         }
     }''')
+    # Multi-base / multi-program Switch 2 Edition NUPs (e.g. Xenoblade Chronicles DE Switch 2 Edition,
+    # 0400ff500e34a001 + 0400ff500e34a000 or 0100ff500e34a000) carry both a Switch 1 compatibility program
+    # (01... or 04...000) and a Switch 2 Edition program (04...001, program index 1).
+    # Order layers by (is_sw2, prog_idx, kind, version) so Switch 2 Edition (04..., higher program index)
+    # always layers over Program 0 / Switch 1 for ExeFS selection, main.npdm, control.nacp/display version,
+    # and RomFS overlays, and prefer higher (is_sw2, prog_idx) for title IDs.
+    patch('game.c',
+'''        if (p.kind <= 1) {
+            if (count >= 16) continue;
+            u32 at = count++;
+            for (; at; at--) {  // (kept in order: the game first, an update after any of an earlier version)
+                const Package before = nup_package(layers[at - 1]);
+                if (before.kind < p.kind || (before.kind == p.kind && before.version <= p.version)) break;
+                layers[at] = layers[at - 1];
+            }
+            layers[at] = k;
+            if (!p.kind && !base_title && p.title) base_title = p.title;
+            else if (p.kind == 1 && p.title && (!update_title || p.version >= update_title_ver)) update_title = p.title, update_title_ver = p.version;
+        }''',
+'''        if (p.kind <= 1) {
+            if (count >= 16) continue;
+            const u32 p_rank = (u32)(((p.title >> 56) == 0x04) << 4) | (p.title ? (u32)(p.title & 0xFu) : 0u);
+            u32 at = count++;
+            for (; at; at--) {  // (kept in order: SW1/prog0 before SW2/prog1, base before update, older version before newer)
+                const Package before = nup_package(layers[at - 1]);
+                const u32 b_rank = (u32)(((before.title >> 56) == 0x04) << 4) | (before.title ? (u32)(before.title & 0xFu) : 0u);
+                if (b_rank < p_rank || (b_rank == p_rank && (before.kind < p.kind || (before.kind == p.kind && before.version <= p.version)))) break;
+                layers[at] = layers[at - 1];
+            }
+            layers[at] = k;
+            if (!p.kind && p.title) {
+                const u32 bt_rank = (u32)(((base_title >> 56) == 0x04) << 4) | (base_title ? (u32)(base_title & 0xFu) : 0u);
+                if (!base_title || p_rank > bt_rank) base_title = p.title;
+            } else if (p.kind == 1 && p.title) {
+                const u32 ut_rank = (u32)(((update_title >> 56) == 0x04) << 4) | (update_title ? (u32)(update_title & 0xFu) : 0u);
+                if (!update_title || (p_rank != ut_rank ? p_rank > ut_rank : p.version >= update_title_ver))
+                    update_title = p.title, update_title_ver = p.version;
+            }
+        }''')
+    patch('game.c',
+'''    if (aoc_pkg_count)
+        nx2_log("[game] %s: the game %s, of %u package(s) and %u add-on content package(s); its folder is sdmc:%s\\n", path, nx2_game_id, (u64)count,
+                (u64)aoc_pkg_count, home);
+    else
+        nx2_log("[game] %s: the game %s, of %u package(s); its folder is sdmc:%s\\n", path, nx2_game_id, (u64)count, home);''',
+'''    if (aoc_pkg_count)
+        nx2_log("[game] %s: the game %s, of %u package(s) and %u add-on content package(s); its folder is sdmc:%s\\n", path, nx2_game_id, (u64)count,
+                (u64)aoc_pkg_count, home);
+    else
+        nx2_log("[game] %s: the game %s, of %u package(s); its folder is sdmc:%s\\n", path, nx2_game_id, (u64)count, home);
+    if (count > 1) {
+        for (u32 k = 0; k < count; k++) {
+            const Package lp = nup_package(layers[k]);
+            nx2_log("[game] layer %u: pkg %u title %x kind %u ver %u%s\\n", (u64)k, (u64)layers[k], lp.title, (u64)lp.kind, (u64)lp.version,
+                    (s64)k == code ? " (program)" : "");
+        }
+    }''')
     # Support modules with >165 system calls (e.g. ELDEN RING Tarnished Edition main with 1045 Break SVCs, Issue #25)
     # by scaling the pre-image NRO thunk shift per module (page-aligned, up to 256 KiB) instead of a fixed 4 KiB page.
     patch('game.c',
