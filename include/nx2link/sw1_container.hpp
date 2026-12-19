@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "nx2link/i18n.hpp"
 #include "nx2link/input.hpp"
 #include <array>
 #include <cstdint>
@@ -119,7 +120,10 @@ inline uint64_t aoc_application_of(uint64_t aoc_id) { return (aoc_id & ~0xFFFull
 // Reads an already-extracted game folder (info.txt + main.npdm fallback for NPDM requirements).
 bool read_extracted_sw1_info(const std::filesystem::path& game_dir, Sw1ExtractInfo& info);
 // Human-readable one-line summary of donor requirements for the Donor Picker UI.
-std::string format_sw1_donor_reqs(const Sw1ExtractInfo& info, bool english);
+std::string format_sw1_donor_reqs(const Sw1ExtractInfo& info, UiLang lang);
+inline std::string format_sw1_donor_reqs(const Sw1ExtractInfo& info, bool english) {
+    return format_sw1_donor_reqs(info, english ? UiLang::En : UiLang::Pt);
+}
 
 ContainerKind detect_container_kind(const std::string& filename);
 PlatformKind classify_title_id(uint64_t title_id);
