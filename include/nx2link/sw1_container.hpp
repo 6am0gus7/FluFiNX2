@@ -138,4 +138,26 @@ void aes128_ecb_encrypt_block(const uint8_t key[16], const uint8_t in[16], uint8
 void aes128_xts_decrypt(const uint8_t key[32], uint64_t start_sector, uint8_t* data, size_t size);
 void aes128_ctr_crypt(const uint8_t key[16], const uint8_t iv[16], uint8_t* data, size_t size);
 
+#ifdef NX2_PC_TOOL
+struct Sw1ProgramEntry {
+    std::string nca_name;
+    uint64_t title_id{};      // unique 16-hex folder/program ID for N Launcher
+    uint64_t raw_title_id{};  // raw rd64(hdr + 0x210)
+    uint32_t content_index{}; // rd32(hdr + 0x218)
+    uint64_t size{};
+    bool is_ncz{};
+    std::string title;
+    std::string publisher;
+    std::string version;
+    std::vector<uint8_t> icon;
+};
+
+void set_host_large_file_support(bool allow_large_files);
+void set_host_target_program_nca(const std::string& nca_name, uint64_t override_title_id,
+                                 const std::string& override_title, const std::string& override_publisher,
+                                 const std::string& override_version, const std::vector<uint8_t>& override_icon);
+void clear_host_target_program_nca();
+bool list_sw1_programs(const Input& input, const KeySet& keys, std::vector<Sw1ProgramEntry>& out, std::string& error);
+#endif
+
 } // namespace nx2link

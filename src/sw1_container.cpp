@@ -20,6 +20,9 @@
 #include <zstd.h>
 #else
 #define NX2_LZ4B_NO_SPINLOCK
+#ifdef NX2_PC_TOOL
+#include <zstd.h>
+#endif
 #endif
 #include "nx2link/lz4b.h"
 
@@ -847,6 +850,16 @@ bool stream_ctr_to_file(CachedReader& reader, uint64_t nca_base, uint64_t rel_of
     return true;
 }
 
+#ifdef NX2_PC_TOOL
+bool g_host_large_file_support = false;
+std::string g_target_program_nca;
+uint64_t g_override_title_id = 0;
+std::string g_override_title;
+std::string g_override_publisher;
+std::string g_override_version;
+std::vector<uint8_t> g_override_icon;
+#endif
+
 bool can_create_large_file(const std::filesystem::path& path, uint64_t size) {
     if (size < 0xFFFFF000ull) return true;
 #ifdef __SWITCH2__
@@ -863,6 +876,9 @@ bool can_create_large_file(const std::filesystem::path& path, uint64_t size) {
         return true;
     }
     return false;
+#elif defined(NX2_PC_TOOL)
+    (void)path;
+    return g_host_large_file_support;
 #else
     (void)path;
     return false;
@@ -1249,7 +1265,7 @@ void collect_tickets(const Input& input, const std::vector<Entry>& entries,
     }
 }
 
-#ifdef __SWITCH2__
+#if defined(__SWITCH2__) || defined(NX2_PC_TOOL)
 bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
                            uint64_t r0_off, uint64_t r0_sz, std::vector<uint8_t>* r0_vec, PartedFile* r0_file,
                            uint64_t r1_off, uint64_t r1_sz, PartedFile* r1_file,
@@ -1531,7 +1547,18 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                     has_emb_upd = true;
                     emb_upd_is_ncz = is_ncz;
                 }
-            } else if (!has_prog || e.size > prog_entry.size) {
+            }
+#ifdef NX2_PC_TOOL
+            else if (!g_target_program_nca.empty()) {
+                if (e.name == g_target_program_nca) {
+                    prog_entry = e;
+                    std::memcpy(prog_hdr, hdr.data(), 0xC00);
+                    has_prog = true;
+                    prog_is_ncz = is_ncz;
+                }
+            }
+#endif
+            else if (!has_prog || e.size > prog_entry.size) {
                 prog_entry = e;
                 std::memcpy(prog_hdr, hdr.data(), 0xC00);
                 has_prog = true;
@@ -1597,6 +1624,10 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
     uint64_t upd_exefs_off = 0, upd_exefs_size = 0, upd_romfs_sec_base = 0, upd_romfs_sec_size = 0, upd_romfs_rel_off = 0, upd_romfs_size = 0;
     bool upd_exefs_enc = true, upd_romfs_enc = true;
     const uint64_t base_tid = rd64(prog_hdr + 0x210) & ~0xFFFull;
+#ifdef NX2_PC_TOOL
+    const uint64_t selected_raw_tid = rd64(prog_hdr + 0x210);
+    const uint32_t selected_cidx = rd32(prog_hdr + 0x218);
+#endif
     if (update_input) {
         std::vector<Entry> uentries;
         std::string uerr;
@@ -1617,11 +1648,21 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             const uint64_t tid = rd64(hdr.data() + 0x210);
             if ((tid & ~0xFFFull) != base_tid) continue;
             const uint8_t ctype = hdr[0x205];
-            if (ctype == 0 && (!has_upd || e.size > upd_entry.size)) {
-                upd_entry = e;
-                std::memcpy(upd_hdr, hdr.data(), 0xC00);
-                has_upd = true;
-                upd_is_ncz = is_ncz;
+            if (ctype == 0) {
+#ifdef NX2_PC_TOOL
+                if (!g_target_program_nca.empty()) {
+                    const uint32_t ucidx = rd32(hdr.data() + 0x218);
+                    const bool tid_match = (tid & ~0x800ull) == (selected_raw_tid & ~0x800ull);
+                    const bool cidx_match = (selected_cidx == ucidx);
+                    if (!tid_match || !cidx_match) continue;
+                }
+#endif
+                if (!has_upd || e.size > upd_entry.size) {
+                    upd_entry = e;
+                    std::memcpy(upd_hdr, hdr.data(), 0xC00);
+                    has_upd = true;
+                    upd_is_ncz = is_ncz;
+                }
             } else if (is_nca && ctype == 2) {
                 uint8_t ckey[16]{};
                 if (derive_nca_body_key(hdr.data(), keys, utickets, ckey)) {
@@ -1698,6 +1739,15 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         info.title = ctrl_meta.title;
         info.publisher = ctrl_meta.publisher;
         info.version = ctrl_meta.display_version;
+#ifdef NX2_PC_TOOL
+        if (!g_target_program_nca.empty()) {
+            if (g_override_title_id != 0) info.title_id = g_override_title_id;
+            if (!g_override_title.empty()) info.title = g_override_title;
+            if (!g_override_publisher.empty()) info.publisher = g_override_publisher;
+            if (!g_override_version.empty() && (!has_upd || info.version.empty())) info.version = g_override_version;
+            if (!g_override_icon.empty()) ctrl_meta.icon = g_override_icon;
+        }
+#endif
         if (!ctrl_meta.icon.empty()) {
             std::ofstream ic(stage / "icon.jpg", std::ios::binary);
             if (ic) ic.write(reinterpret_cast<const char*>(ctrl_meta.icon.data()), static_cast<std::streamsize>(ctrl_meta.icon.size()));
@@ -1716,7 +1766,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         std::vector<uint8_t> tmp((4u << 20) + 32);
 
         if (prog_is_ncz && !has_upd) {
-#ifdef __SWITCH2__
+#if defined(__SWITCH2__) || defined(NX2_PC_TOOL)
             if (exefs_size > (256u << 20)) { error = "ExeFS muito grande para NCZ"; fs::remove_all(stage, ec); return false; }
             if (romfs_sec >= 0 && CompressionLayer::present(prog_hdr + 0x400 + romfs_sec * 0x200)) {
                 error = "RomFS com compressão de NCA em NSZ ainda não é suportada: use o NSP do jogo";
@@ -1762,7 +1812,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         std::vector<uint8_t> upd_ncz_exefs;
 
         if (has_upd && (prog_is_ncz || upd_is_ncz)) {
-#ifdef __SWITCH2__
+#if defined(__SWITCH2__) || defined(NX2_PC_TOOL)
             if (prog_is_ncz && romfs_sec >= 0 && upd_is_bktr) {
                 PartedFile bf;
                 if (!bf.open(base_tmp_path, parted_size_for(base_tmp_path, romfs_sec_size))) {
@@ -1812,7 +1862,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
 
         // 1) Extract ExeFS (PFS0) — from update when paired, otherwise from base
         if (has_upd && upd_is_ncz) {
-#ifdef __SWITCH2__
+#if defined(__SWITCH2__) || defined(NX2_PC_TOOL)
             if (progress) progress(fmt_progress("Extraindo ExeFS (Update)", 0, total_bytes, 0), 0.0);
             if (!unpack_exefs_buffer(upd_ncz_exefs, stage, info, error)) { fs::remove_all(stage, ec); return false; }
             done_bytes += upd_exefs_size;
@@ -2855,5 +2905,205 @@ std::string format_sw1_donor_reqs(const Sw1ExtractInfo& info, bool english) {
     }
     return out;
 }
+
+#ifdef NX2_PC_TOOL
+void set_host_large_file_support(bool allow_large_files) {
+    g_host_large_file_support = allow_large_files;
+}
+
+void set_host_target_program_nca(const std::string& nca_name, uint64_t override_title_id,
+                                 const std::string& override_title, const std::string& override_publisher,
+                                 const std::string& override_version, const std::vector<uint8_t>& override_icon) {
+    g_target_program_nca = nca_name;
+    g_override_title_id = override_title_id;
+    g_override_title = override_title;
+    g_override_publisher = override_publisher;
+    g_override_version = override_version;
+    g_override_icon = override_icon;
+}
+
+void clear_host_target_program_nca() {
+    g_target_program_nca.clear();
+    g_override_title_id = 0;
+    g_override_title.clear();
+    g_override_publisher.clear();
+    g_override_version.clear();
+    g_override_icon.clear();
+}
+
+bool list_sw1_programs(const Input& input, const KeySet& keys, std::vector<Sw1ProgramEntry>& out, std::string& error) {
+    out.clear();
+    if (!keys.has_header_key) {
+        error = "Coloque prod.keys em /switch/prod.keys";
+        return false;
+    }
+    std::vector<Entry> entries;
+    if (!parse_container_entries(input, entries, error)) return false;
+    std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>> tickets;
+    collect_tickets(input, entries, tickets);
+
+    // Optional .cnmt.xml parsing: preserves official program ordering and Program->Control pairing
+    std::vector<std::string> cnmt_prog_order;
+    std::map<std::string, std::string> cnmt_prog_to_ctrl;
+    for (const auto& e : entries) {
+        const std::string low = lower_ascii(e.name);
+        if (low.size() > 9 && low.substr(low.size() - 9) == ".cnmt.xml" && e.size > 0 && e.size <= (1u << 20)) {
+            auto raw = input.read(e.offset, static_cast<size_t>(e.size));
+            std::string xml(reinterpret_cast<const char*>(raw.data()), raw.size());
+            std::string last_prog_id;
+            size_t pos = 0;
+            while ((pos = xml.find("<Content>", pos)) != std::string::npos) {
+                const size_t end = xml.find("</Content>", pos);
+                if (end == std::string::npos) break;
+                const std::string blk = xml.substr(pos, end - pos);
+                auto tag = [&](const char* open_t, const char* close_t) -> std::string {
+                    const size_t a = blk.find(open_t);
+                    if (a == std::string::npos) return {};
+                    const size_t s = a + std::strlen(open_t);
+                    const size_t b = blk.find(close_t, s);
+                    return b == std::string::npos ? std::string{} : lower_ascii(trim(blk.substr(s, b - s)));
+                };
+                const std::string ctype = tag("<Type>", "</Type>");
+                const std::string cid = tag("<Id>", "</Id>");
+                if (ctype == "program" && !cid.empty()) {
+                    cnmt_prog_order.push_back(cid);
+                    last_prog_id = cid;
+                } else if (ctype == "control" && !cid.empty() && !last_prog_id.empty() && !cnmt_prog_to_ctrl.count(last_prog_id)) {
+                    cnmt_prog_to_ctrl[last_prog_id] = cid;
+                }
+                pos = end + 10;
+            }
+            break;
+        }
+    }
+
+    struct CtrlInfo {
+        std::string id_stem;
+        uint64_t tid{};
+        uint32_t content_index{};
+        Sw1Metadata meta;
+    };
+    std::vector<CtrlInfo> ctrls;
+
+    auto hdr_is_bktr = [](const uint8_t h[0xC00]) {
+        for (int i = 0; i < 4; ++i) {
+            if (!rd32(h + 0x244 + i * 0x10)) continue;
+            if (BktrPatch::is_bktr(h + 0x400 + i * 0x200)) return true;
+        }
+        return false;
+    };
+    auto id_stem_of = [](const std::string& fname) {
+        std::string low = lower_ascii(fname);
+        if (low.size() > 4 && (low.substr(low.size() - 4) == ".nca" || low.substr(low.size() - 4) == ".ncz")) {
+            low.resize(low.size() - 4);
+        }
+        return low;
+    };
+
+    for (const auto& e : entries) {
+        const std::string low = lower_ascii(e.name);
+        const bool is_nca = low.size() > 4 && low.substr(low.size() - 4) == ".nca";
+        const bool is_ncz = low.size() > 4 && low.substr(low.size() - 4) == ".ncz";
+        if ((!is_nca && !is_ncz) || e.size < 0xC00) continue;
+        auto hdr = input.read(e.offset, 0xC00);
+        aes128_xts_decrypt(keys.header_key.data(), 0, hdr.data(), hdr.size());
+        if (std::memcmp(hdr.data() + 0x200, "NCA3", 4) != 0 && std::memcmp(hdr.data() + 0x200, "NCA2", 4) != 0) continue;
+        const uint8_t ctype = hdr[0x205];
+        const uint64_t tid = rd64(hdr.data() + 0x210);
+        const uint32_t cidx = rd32(hdr.data() + 0x218);
+        if (ctype == 0 && !hdr_is_bktr(hdr.data())) {
+            Sw1ProgramEntry pe;
+            pe.nca_name = e.name;
+            pe.raw_title_id = tid;
+            pe.title_id = tid;
+            pe.content_index = cidx;
+            pe.size = e.size;
+            pe.is_ncz = is_ncz;
+            out.push_back(std::move(pe));
+        } else if (is_nca && ctype == 2) {
+            uint8_t ckey[16]{};
+            if (derive_nca_body_key(hdr.data(), keys, tickets, ckey)) {
+                Sw1Metadata cm;
+                if (extract_control_romfs(input, e.offset, hdr.data(), ckey, cm)) {
+                    ctrls.push_back({id_stem_of(e.name), tid, cidx, std::move(cm)});
+                }
+            }
+        }
+    }
+
+    // Order programs: prefer .cnmt.xml order when available, else (raw_title_id, content_index, nca_name)
+    auto cnmt_rank = [&](const std::string& nca_name) -> size_t {
+        const std::string st = id_stem_of(nca_name);
+        for (size_t i = 0; i < cnmt_prog_order.size(); ++i) {
+            if (cnmt_prog_order[i] == st) return i;
+        }
+        return cnmt_prog_order.size();
+    };
+    std::stable_sort(out.begin(), out.end(), [&](const Sw1ProgramEntry& a, const Sw1ProgramEntry& b) {
+        const size_t ra = cnmt_rank(a.nca_name), rb = cnmt_rank(b.nca_name);
+        if (ra != rb) return ra < rb;
+        if (a.raw_title_id != b.raw_title_id) return a.raw_title_id < b.raw_title_id;
+        if (a.content_index != b.content_index) return a.content_index < b.content_index;
+        return a.nca_name < b.nca_name;
+    });
+
+    // Attach matching Control NCA metadata and ensure each program gets a distinct 16-hex title_id
+    std::map<uint64_t, uint32_t> seen_tids;
+    std::map<std::string, int> title_counts;
+    for (size_t idx = 0; idx < out.size(); ++idx) {
+        auto& pe = out[idx];
+        const CtrlInfo* match = nullptr;
+        const std::string st = id_stem_of(pe.nca_name);
+        if (auto it = cnmt_prog_to_ctrl.find(st); it != cnmt_prog_to_ctrl.end()) {
+            for (const auto& c : ctrls) {
+                if (c.id_stem == it->second) { match = &c; break; }
+            }
+        }
+        if (!match) {
+            for (const auto& c : ctrls) {
+                if (c.tid == pe.raw_title_id && c.content_index == pe.content_index) { match = &c; break; }
+            }
+        }
+        if (!match) {
+            for (const auto& c : ctrls) {
+                if (c.tid == pe.raw_title_id) { match = &c; break; }
+            }
+        }
+        if (!match && idx < ctrls.size()) match = &ctrls[idx];
+        if (!match && !ctrls.empty()) match = &ctrls[0];
+
+        if (match) {
+            pe.title = flat_line(match->meta.title);
+            pe.publisher = flat_line(match->meta.publisher);
+            pe.version = flat_line(match->meta.display_version);
+            pe.icon = match->meta.icon;
+        }
+        // Guarantee distinct title_id across all programs in the collection
+        uint64_t candidate = pe.raw_title_id;
+        if (seen_tids.count(candidate)) {
+            const uint64_t base = pe.raw_title_id & ~0xFFFull;
+            uint32_t slot = static_cast<uint32_t>(idx) & 0xFFFu;
+            while (seen_tids.count(base | slot)) slot = (slot + 1u) & 0xFFFu;
+            candidate = base | slot;
+        }
+        seen_tids[candidate] = 1;
+        pe.title_id = candidate;
+        if (!pe.title.empty()) title_counts[pe.title]++;
+    }
+
+    // Disambiguate identical titles across multiple sub-programs
+    if (out.size() > 1) {
+        for (size_t idx = 0; idx < out.size(); ++idx) {
+            auto& pe = out[idx];
+            if (pe.title.empty()) {
+                pe.title = "Program #" + std::to_string(idx);
+            } else if (title_counts[pe.title] > 1) {
+                pe.title += " [Program " + std::to_string(idx) + "]";
+            }
+        }
+    }
+    return true;
+}
+#endif
 
 } // namespace nx2link
