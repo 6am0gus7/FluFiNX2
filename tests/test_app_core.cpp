@@ -2,6 +2,7 @@
 #include "nx2link/update.hpp"
 #include "nx2link/crypto.hpp"
 #include "nx2link/http.hpp"
+#include "nx2link/i18n.hpp"
 #include "nx2link/profile.hpp"
 #include "nx2link/layout.hpp"
 #include <cassert>
@@ -70,5 +71,13 @@ int main(int argc,char** argv){
     assert(!migrate_layout(sd,moved.executable).moved);++cases;
     auto other=root/"both";write(other/"switch/nx2-link/menu.cfg",{1});write(other/"switch/n-launcher/menu.cfg",{2});rejects([&]{migrate_layout(other,"sdmc:/switch/n-launcher/n-launcher.nro");});assert(read(other/"switch/nx2-link/menu.cfg")[0]==1&&read(other/"switch/n-launcher/menu.cfg")[0]==2);
     auto fresh=root/"fresh";write(fresh/"switch/nx2-link/content/hash/0000.bin",{3});write(fresh/"switch/n-launcher/n-launcher.nro",b);assert(migrate_layout(fresh,"sdmc:/switch/n-launcher/n-launcher.nro").moved);assert(read(fresh/"switch/n-launcher/content/hash/0000.bin")[0]==3);++cases;
-    std::cout<<"PASS "<<cases<<" app-core checks: updates, HTTPS parsing, rollback, profiles and directory migration\n";
+    // i18n language parsing and localized error strings (PT / EN / ES)
+    assert(parse_ui_lang("pt")==UiLang::Pt&&parse_ui_lang("en")==UiLang::En&&parse_ui_lang("es")==UiLang::Es&&parse_ui_lang("es-ES")==UiLang::Es&&parse_ui_lang("unknown")==UiLang::Pt);
+    assert(std::string(ui_lang_code(UiLang::Es))=="es"&&std::string(ui_lang_name(UiLang::Es))=="Español");
+    set_ui_lang(UiLang::En);
+    try{parse_memory("8993",true);assert(false);}catch(const std::exception& e){assert(std::string(e.what()).find("outside supported range")!=std::string::npos);}
+    set_ui_lang(UiLang::Es);
+    try{parse_memory("8993",true);assert(false);}catch(const std::exception& e){assert(std::string(e.what()).find("fuera del límite")!=std::string::npos);}
+    set_ui_lang(UiLang::Pt);++cases;
+    std::cout<<"PASS "<<cases<<" app-core checks: updates, HTTPS parsing, rollback, profiles, i18n and directory migration\n";
 }

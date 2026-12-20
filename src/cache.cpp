@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "nx2link/cache.hpp"
+#include "nx2link/i18n.hpp"
 #include "nx2link/stream_hash.hpp"
 #include "archive.hpp"
 #include <fstream>
@@ -28,8 +29,8 @@ bool ready(const std::filesystem::path& dir,const File& f,uint64_t chunk){
 }
 void unpack(const Input& input,const File& f,const std::filesystem::path& dir,uint64_t chunk,const std::function<void(uint64_t)>& report){
     std::filesystem::create_directories(dir);std::filesystem::remove(dir/"complete");
-    std::unique_ptr<ZSTD_DCtx,decltype(&ZSTD_freeDCtx)> z(ZSTD_createDCtx(),ZSTD_freeDCtx);if(!z)bad("Sem memória para descompressão");
-    if(ZSTD_isError(ZSTD_DCtx_setParameter(z.get(),ZSTD_d_windowLogMax,26)))bad("Falha ao limitar memória Zstd");
+    std::unique_ptr<ZSTD_DCtx,decltype(&ZSTD_freeDCtx)> z(ZSTD_createDCtx(),ZSTD_freeDCtx);if(!z)bad(tr("Sem memória para descompressão","Out of memory for decompression","Sin memoria para descomprimir"));
+    if(ZSTD_isError(ZSTD_DCtx_setParameter(z.get(),ZSTD_d_windowLogMax,26)))bad(tr("Falha ao limitar memória Zstd","Failed to set Zstd memory limit","Error al limitar la memoria de Zstd"));
     std::vector<uint8_t> packed(1<<20),plain(1<<20);StreamHash sha;std::ofstream out;uint64_t total=0,written=0,part=0;size_t left=1;
     for(uint64_t pos=0;pos<f.stored;){
         auto n=std::min<uint64_t>(packed.size(),f.stored-pos);input.read(f.at+pos,packed.data(),size_t(n));pos+=n;ZSTD_inBuffer from{packed.data(),size_t(n),0};
@@ -37,30 +38,30 @@ void unpack(const Input& input,const File& f,const std::filesystem::path& dir,ui
         while(from.pos<from.size || (produced==plain.size() && left)){
             auto previous=from.pos;ZSTD_outBuffer to{plain.data(),plain.size(),0};left=ZSTD_decompressStream(z.get(),&to,&from);
             if(ZSTD_isError(left))bad(std::string("Zstd: ")+ZSTD_getErrorName(left));
-            if(to.pos>f.size-total)bad("Arquivo descomprimido excede o tamanho declarado");
+            if(to.pos>f.size-total)bad(tr("Arquivo descomprimido excede o tamanho declarado","Decompressed file exceeds declared size","El archivo descomprimido supera el tamaño declarado"));
             sha.update(plain.data(),to.pos);size_t at=0;
             while(at<to.pos){
-                if(!out.is_open()){out.open(dir/part_name(part++),std::ios::binary|std::ios::trunc);if(!out)bad("Não foi possível criar parte do cache");written=0;}
-                auto take=std::min<uint64_t>(to.pos-at,chunk-written);out.write(reinterpret_cast<const char*>(plain.data()+at),std::streamsize(take));if(!out)bad("Falha ao gravar cache no SD");
-                at+=size_t(take);written+=take;if(written==chunk){out.close();if(!out)bad("Falha ao fechar parte do cache");}
+                if(!out.is_open()){out.open(dir/part_name(part++),std::ios::binary|std::ios::trunc);if(!out)bad(tr("Não foi possível criar parte do cache","Could not create cache part","No se pudo crear la parte de caché"));written=0;}
+                auto take=std::min<uint64_t>(to.pos-at,chunk-written);out.write(reinterpret_cast<const char*>(plain.data()+at),std::streamsize(take));if(!out)bad(tr("Falha ao gravar cache no SD","Failed to write cache to SD","Error al escribir la caché en la SD"));
+                at+=size_t(take);written+=take;if(written==chunk){out.close();if(!out)bad(tr("Falha ao fechar parte do cache","Failed to close cache part","Error al cerrar la parte de caché"));}
             }
             total+=to.pos;produced=to.pos;report(total);
-            if(!left&&(pos!=f.stored||from.pos!=from.size))bad("Dados adicionais após frame Zstd");
-            if(!to.pos&&from.pos==previous){if(from.pos==from.size)break;bad("Descompressão sem progresso");}
+            if(!left&&(pos!=f.stored||from.pos!=from.size))bad(tr("Dados adicionais após frame Zstd","Trailing data after Zstd frame","Datos adicionales tras el frame Zstd"));
+            if(!to.pos&&from.pos==previous){if(from.pos==from.size)break;bad(tr("Descompressão sem progresso","Decompression made no progress","La descompresión no avanza"));}
         }
     }
-    if(left||total!=f.size)bad("Arquivo Zstd incompleto");
-    if(out.is_open()){out.close();if(!out)bad("Falha ao fechar cache");}
-    if(sha.finish()!=f.hash)bad("SHA-256 do conteúdo não confere; cache incompleto preservado para diagnóstico");
-    auto bytes=marker(f,chunk);std::ofstream complete(dir/"complete",std::ios::binary|std::ios::trunc);complete.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());complete.close();if(!complete)bad("Falha ao confirmar cache");
+    if(left||total!=f.size)bad(tr("Arquivo Zstd incompleto","Incomplete Zstd file","Archivo Zstd incompleto"));
+    if(out.is_open()){out.close();if(!out)bad(tr("Falha ao fechar cache","Failed to close cache","Error al cerrar la caché"));}
+    if(sha.finish()!=f.hash)bad(tr("SHA-256 do conteúdo não confere; cache incompleto preservado para diagnóstico","Content SHA-256 mismatch; incomplete cache preserved for diagnostics","El SHA-256 del contenido no coincide; caché incompleta conservada para diagnóstico"));
+    auto bytes=marker(f,chunk);std::ofstream complete(dir/"complete",std::ios::binary|std::ios::trunc);complete.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());complete.close();if(!complete)bad(tr("Falha ao confirmar cache","Failed to finalize cache","Error al confirmar la caché"));
 }
 }
 unsigned prepare_cache(const Input& input,const std::filesystem::path& root,const std::function<void(const std::string&,double)>& report,uint64_t threshold,uint64_t chunk){
-    if(!chunk||chunk>0x40000000ull)bad("Tamanho de parte de cache inválido");
+    if(!chunk||chunk>0x40000000ull)bad(tr("Tamanho de parte de cache inválido","Invalid cache part size","Tamaño de parte de caché no válido"));
     archive_detail::Archive archive(input);auto files=archive.romfs();std::vector<std::pair<std::string,File>> chosen;std::set<std::string> seen;uint64_t needed=0;
     std::filesystem::create_directories(root);
     for(auto& [name,index]:files){auto f=archive.file(index);if(f.codec!=1||f.size<=threshold||!seen.insert(hex(f.hash)).second)continue;chosen.emplace_back(name,f);
-        if(!ready(root/hex(f.hash),f,chunk)){if(UINT64_MAX-needed<f.size)bad("Cache excede limite de tamanho");needed+=f.size;}}
+        if(!ready(root/hex(f.hash),f,chunk)){if(UINT64_MAX-needed<f.size)bad(tr("Cache excede limite de tamanho","Cache exceeds size limit","La caché supera el límite de tamaño"));needed+=f.size;}}
     // Discard only known files from our own interrupted staging directory. No recursive removal.
     for(auto& item:chosen){auto& f=item.second;auto stage=root/(hex(f.hash)+".partial");
         if(ready(root/hex(f.hash),f,chunk)||!std::filesystem::exists(stage))continue;
@@ -70,18 +71,18 @@ unsigned prepare_cache(const Input& input,const std::filesystem::path& root,cons
     uint64_t available;
 #ifdef __SWITCH__
     s64 free_bytes=0;auto* sd=fsdevGetDeviceFileSystem("sdmc");
-    if(!sd||R_FAILED(fsFsGetFreeSpace(sd,"/",&free_bytes))||free_bytes<0)bad("Não foi possível consultar o espaço livre no SD");
+    if(!sd||R_FAILED(fsFsGetFreeSpace(sd,"/",&free_bytes))||free_bytes<0)bad(tr("Não foi possível consultar o espaço livre no SD","Could not query free SD card space","No se pudo consultar el espacio libre en la SD"));
     available=uint64_t(free_bytes);
 #else
     available=std::filesystem::space(root).available;
 #endif
-    if(needed && (needed>available||available-needed<(32ull<<20)))bad("Espaço insuficiente no SD para o cache descomprimido. O NUP original foi preservado.");
+    if(needed && (needed>available||available-needed<(32ull<<20)))bad(tr("Espaço insuficiente no SD para o cache descomprimido. O NUP original foi preservado.","Not enough free SD space for the decompressed cache. The original NUP was preserved.","Espacio insuficiente en la SD para la caché descomprimida. Se conservó el NUP original."));
     for(size_t i=0;i<chosen.size();++i){auto& [name,f]=chosen[i];auto final=root/hex(f.hash);
-        if(ready(final,f,chunk)){report("Cache disponível: "+name,double(i+1)/chosen.size());continue;}
-        if(std::filesystem::exists(final))bad("Cache existente incompleto. Preserve os registros antes de remover a pasta indicada pelo hash.");
+        if(ready(final,f,chunk)){report(std::string(tr("Cache disponível: ","Cache ready: ","Caché disponible: "))+name,double(i+1)/chosen.size());continue;}
+        if(std::filesystem::exists(final))bad(tr("Cache existente incompleto. Preserve os registros antes de remover a pasta indicada pelo hash.","Existing cache is incomplete. Preserve logs before removing the folder named by its hash.","La caché existente está incompleta. Conserva los registros antes de eliminar la carpeta indicada por su hash."));
         auto stage=root/(hex(f.hash)+".partial");
-        unpack(input,f,stage,chunk,[&](uint64_t n){report("Preparando cache "+std::to_string(i+1)+"/"+std::to_string(chosen.size())+": "+name+"\n"+std::to_string(n>>20)+" / "+std::to_string(f.size>>20)+" MiB",(double(i)+double(n)/double(f.size))/chosen.size());});
-        std::filesystem::rename(stage,final);report("Cache verificado: "+name,double(i+1)/chosen.size());
+        unpack(input,f,stage,chunk,[&](uint64_t n){report(std::string(tr("Preparando cache ","Preparing cache ","Preparando caché "))+std::to_string(i+1)+"/"+std::to_string(chosen.size())+": "+name+"\n"+std::to_string(n>>20)+" / "+std::to_string(f.size>>20)+" MiB",(double(i)+double(n)/double(f.size))/chosen.size());});
+        std::filesystem::rename(stage,final);report(std::string(tr("Cache verificado: ","Cache verified: ","Caché verificada: "))+name,double(i+1)/chosen.size());
     }
     return unsigned(chosen.size());
 }

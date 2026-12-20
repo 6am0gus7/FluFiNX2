@@ -45,7 +45,7 @@ Data from the old `/switch/nx2-link/` directory is migrated to `n-launcher` by r
 
 ## Controls
 
-The application interface supports **Português** and **English**, switchable anytime under **L — App settings** (`language=pt` / `language=en` in `menu.cfg`).
+The application interface supports **Português**, **English**, and **Español**, switchable anytime under **L — App settings** (`language=pt` / `language=en` / `language=es` in `menu.cfg`).
 
 | Button | Action |
 |---|---|
@@ -54,7 +54,7 @@ The application interface supports **Português** and **English**, switchable an
 | **A — Play** | Verify and prepare the required data, then start the generic loader. |
 | **Y — Options** | Open per-game memory/GPU settings (Switch 2 NUP), toggle **Direct loader ↔ LayeredFS**, manage **Mods** (`romfs/` + `exefs/*.ips`/`*.ips32`), choose the LayeredFS donor host & `Stand-in` mode (Switch 1), prepare without launching, inspect a file or view logs. |
 | **X — Refresh** | Refresh the library. |
-| **L — App settings** | Toggle startup update checks, switch language (Português / English), or opt into the **Test (Beta)** update channel. |
+| **L — App settings** | Toggle startup update checks, switch language (Português / English / Español), or opt into the **Test (Beta)** update channel. |
 | **R — Updates** | Check for and install public N Launcher releases. |
 | **+ — Exit** | Exit to hbmenu. |
 

@@ -418,7 +418,7 @@ bool load_prod_keys(const std::filesystem::path& path, KeySet& out, std::string&
     out = {};
     std::ifstream in(path);
     if (!in) {
-        error = "prod.keys não encontrado";
+        error = tr("prod.keys não encontrado", "prod.keys not found", "prod.keys no encontrado");
         return false;
     }
     std::string line;
@@ -442,7 +442,7 @@ bool load_prod_keys(const std::filesystem::path& path, KeySet& out, std::string&
         }
     }
     if (!out.has_header_key) {
-        error = "prod.keys sem header_key";
+        error = tr("prod.keys sem header_key", "prod.keys missing header_key", "prod.keys no contiene header_key");
         return false;
     }
     return true;
@@ -457,14 +457,16 @@ bool load_default_prod_keys(const std::string& card_root, KeySet& out, std::stri
             return true;
         }
     }
-    error = "Coloque prod.keys em /switch/prod.keys";
+    error = tr("Coloque prod.keys em /switch/prod.keys",
+               "Place prod.keys in /switch/prod.keys",
+               "Coloca prod.keys en /switch/prod.keys");
     return false;
 }
 
 bool read_sw1_metadata(const Input& input, const KeySet& keys, Sw1Metadata& out, std::string& error) {
     out = {};
     if (input.size() < 0x200) {
-        error = "Arquivo muito pequeno";
+        error = tr("Arquivo muito pequeno", "File is too small", "Archivo demasiado pequeño");
         return false;
     }
     std::vector<Entry> entries;
@@ -472,7 +474,7 @@ bool read_sw1_metadata(const Input& input, const KeySet& keys, Sw1Metadata& out,
     if (std::memcmp(probe.data(), "PFS0", 4) == 0) {
         out.container = ContainerKind::Nsp;
         if (!read_pfs0(input, 0, input.size(), entries)) {
-            error = "Tabela PFS0 inválida";
+            error = tr("Tabela PFS0 inválida", "Invalid PFS0 table", "Tabla PFS0 no válida");
             return false;
         }
     } else if (std::memcmp(probe.data() + 0x100, "HEAD", 4) == 0) {
@@ -480,12 +482,12 @@ bool read_sw1_metadata(const Input& input, const KeySet& keys, Sw1Metadata& out,
         const uint64_t hfs_off = rd64(probe.data() + 0x130);
         const uint64_t hfs_sz = rd64(probe.data() + 0x138);
         if (hfs_off >= input.size() || hfs_sz == 0 || hfs_sz > input.size() - hfs_off) {
-            error = "Cabeçalho XCI inválido";
+            error = tr("Cabeçalho XCI inválido", "Invalid XCI header", "Cabecera XCI no válida");
             return false;
         }
         std::vector<Entry> parts;
         if (!read_hfs0(input, hfs_off, input.size() - hfs_off, parts)) {
-            error = "Partição raiz HFS0 inválida";
+            error = tr("Partição raiz HFS0 inválida", "Invalid HFS0 root partition", "Partición raíz HFS0 no válida");
             return false;
         }
         bool found_secure = false;
@@ -496,16 +498,22 @@ bool read_sw1_metadata(const Input& input, const KeySet& keys, Sw1Metadata& out,
             }
         }
         if (!found_secure) {
-            error = "Partição secure não encontrada no XCI";
+            error = tr("Partição secure não encontrada no XCI",
+                       "Secure partition not found in XCI",
+                       "Partición secure no encontrada en el XCI");
             return false;
         }
     } else {
-        error = "Formato não reconhecido (esperado NSP/PFS0 ou XCI)";
+        error = tr("Formato não reconhecido (esperado NSP/PFS0 ou XCI)",
+                   "Unrecognized format (expected NSP/PFS0 or XCI)",
+                   "Formato no reconocido (se esperaba NSP/PFS0 o XCI)");
         return false;
     }
 
     if (!keys.has_header_key) {
-        error = "Coloque prod.keys em /switch/prod.keys";
+        error = tr("Coloque prod.keys em /switch/prod.keys",
+                   "Place prod.keys in /switch/prod.keys",
+                   "Coloca prod.keys en /switch/prod.keys");
         return false;
     }
 
@@ -590,7 +598,9 @@ bool read_sw1_metadata(const Input& input, const KeySet& keys, Sw1Metadata& out,
         }
     }
     if (!found_any_nca) {
-        error = "Nenhum NCA válido (verifique prod.keys)";
+        error = tr("Nenhum NCA válido (verifique prod.keys)",
+                   "No valid NCA found (check prod.keys)",
+                   "No se encontró ningún NCA válido (revisa prod.keys)");
         return false;
     }
     out.is_update = (has_bktr_prog || has_upd_tid) && !has_base_prog;
@@ -793,11 +803,11 @@ std::string fmt_progress(const std::string& label, uint64_t done, uint64_t total
     const unsigned pct = total > 0 ? static_cast<unsigned>(std::min<uint64_t>(100, (done * 100) / total)) : 0;
     char buf[160];
     if (files_done > 0) {
-        std::snprintf(buf, sizeof(buf), "%s · %u%% · %llu / %llu MB · %u arqs",
+        std::snprintf(buf, sizeof(buf), "%s · %u%% · %llu / %llu MB · %u %s",
                       label.c_str(), pct,
                       static_cast<unsigned long long>(done >> 20),
                       static_cast<unsigned long long>((total + (1ull << 20) - 1) >> 20),
-                      files_done);
+                      files_done, tr("arqs", "files", "archs"));
     } else {
         std::snprintf(buf, sizeof(buf), "%s · %u%% · %llu / %llu MB",
                       label.c_str(), pct,
@@ -814,14 +824,19 @@ bool stream_ctr_to_file(CachedReader& reader, uint64_t nca_base, uint64_t rel_of
                         uint64_t& last_report_bytes, const Sw1Progress& progress,
                         const std::string& label, std::string& error, bool encrypted = true, uint64_t part_size = 0) {
     PartedFile out;
-    if (!out.open(dst, part_size)) { error = "Falha ao criar arquivo: " + dst.filename().u8string(); return false; }
+    if (!out.open(dst, part_size)) {
+        error = std::string(tr("Falha ao criar arquivo: ", "Failed to create file: ", "Error al crear el archivo: ")) + dst.filename().u8string();
+        return false;
+    }
     const size_t chunk = buf.size();
     uint64_t pos = 0;
     while (pos < size) {
         const size_t take = static_cast<size_t>(std::min<uint64_t>(chunk, size - pos));
         read_ctr_cached(reader, nca_base, rel_off + pos, key, upper_ctr, buf.data(), take, tmp, encrypted);
         if (!out.write(buf.data(), take)) {
-            error = "Falha ao gravar no SD (espaço insuficiente ou limite FAT32?)";
+            error = tr("Falha ao gravar no SD (espaço insuficiente ou limite FAT32?)",
+                       "Failed to write to SD card (out of space or FAT32 limit?)",
+                       "Error al escribir en la SD (¿sin espacio o límite de FAT32?)");
             return false;
         }
         pos += take;
@@ -833,7 +848,9 @@ bool stream_ctr_to_file(CachedReader& reader, uint64_t nca_base, uint64_t rel_of
         }
     }
     if (!out.close()) {
-        error = "Falha ao fechar arquivo gravado no SD";
+        error = tr("Falha ao fechar arquivo gravado no SD",
+                   "Failed to close file written to SD card",
+                   "Error al cerrar el archivo escrito en la SD");
         return false;
     }
     if (count_files) {
@@ -892,7 +909,8 @@ bool extract_loose_romfs_dir(CachedReader& reader, uint64_t nca_base, uint64_t r
             const std::string name(reinterpret_cast<const char*>(fe + 0x20), nlen);
             if (!stream_ctr_to_file(reader, nca_base, romfs_off + data_off + rel, sz, key, upper_ctr,
                                     cur_dir / std::filesystem::u8path(name), buf, tmp, done_bytes, total_bytes,
-                                    files_done, true, last_report_bytes, progress, "Extraindo RomFS (FAT32)", error, encrypted)) {
+                                    files_done, true, last_report_bytes, progress,
+                                    tr("Extraindo RomFS (FAT32)", "Extracting RomFS (FAT32)", "Extrayendo RomFS (FAT32)"), error, encrypted)) {
                 return false;
             }
         }
@@ -1066,29 +1084,46 @@ struct CompressionLayer {
 
     bool load(const LevelReader& read_level, const uint8_t* fsh, std::string& error) {
         const uint64_t at = rd64(fsh + 0x178), size = rd64(fsh + 0x180);
-        if (size < 0x4000 + 0x10 || size > (64u << 20)) { error = "Tabela de compressão da RomFS inválida"; return false; }
+        if (size < 0x4000 + 0x10 || size > (64u << 20)) {
+            error = tr("Tabela de compressão da RomFS inválida", "Invalid RomFS compression table", "Tabla de compresión de RomFS no válida");
+            return false;
+        }
         std::vector<uint8_t> t(static_cast<size_t>(size));
-        if (!read_level(at, t.data(), t.size())) { error = "Falha ao ler a tabela de compressão da RomFS"; return false; }
+        if (!read_level(at, t.data(), t.size())) {
+            error = tr("Falha ao ler a tabela de compressão da RomFS", "Failed to read RomFS compression table", "Error al leer la tabla de compresión de RomFS");
+            return false;
+        }
         const uint32_t sets = rd32(t.data() + 4);
         virtual_size = rd64(t.data() + 8);
         blocks.clear();
         for (uint32_t s = 0; s < sets; ++s) {
             const size_t set = size_t(0x4000) * (s + 1);
-            if (set + 0x10 > t.size()) { error = "Tabela de compressão da RomFS truncada"; return false; }
+            if (set + 0x10 > t.size()) {
+                error = tr("Tabela de compressão da RomFS truncada", "Truncated RomFS compression table", "Tabla de compresión de RomFS truncada");
+                return false;
+            }
             const uint32_t count = rd32(t.data() + set + 4);
             for (uint32_t k = 0; k < count; ++k) {
                 const uint8_t* e = t.data() + set + 0x10 + size_t(k) * 0x18;
-                if (e + 0x18 > t.data() + t.size()) { error = "Tabela de compressão da RomFS truncada"; return false; }
+                if (e + 0x18 > t.data() + t.size()) {
+                    error = tr("Tabela de compressão da RomFS truncada", "Truncated RomFS compression table", "Tabla de compresión de RomFS truncada");
+                    return false;
+                }
                 blocks.push_back({rd64(e), rd64(e + 8), e[16], rd32(e + 20)});
             }
         }
-        if (blocks.empty()) { error = "Tabela de compressão da RomFS vazia"; return false; }
+        if (blocks.empty()) {
+            error = tr("Tabela de compressão da RomFS vazia", "Empty RomFS compression table", "Tabla de compresión de RomFS vacía");
+            return false;
+        }
         for (size_t k = 0; k < blocks.size(); ++k) {
             const uint64_t end = k + 1 < blocks.size() ? blocks[k + 1].virt : virtual_size;
             const uint8_t type = blocks[k].type;
             if ((k == 0 ? blocks[k].virt != 0 : blocks[k].virt <= blocks[k - 1].virt) || end <= blocks[k].virt ||
                 (type != 0 && type != 1 && type != 3) || (type == 3 && (end - blocks[k].virt > (1u << 20) || !blocks[k].size))) {
-                error = "Bloco de compressão da RomFS inválido ou de tipo não suportado";
+                error = tr("Bloco de compressão da RomFS inválido ou de tipo não suportado",
+                           "Invalid or unsupported RomFS compression block",
+                           "Bloque de compresión de RomFS no válido o no compatible");
                 return false;
             }
         }
@@ -1105,7 +1140,10 @@ struct CompressionLayer {
         size_t out_used = 0;
         const auto flush_out = [&]() -> bool {
             if (out_used == 0) return true;
-            if (!out.write(buf.data(), out_used)) { error = "Falha ao gravar romfs.bin (cartão cheio?)"; return false; }
+            if (!out.write(buf.data(), out_used)) {
+                error = tr("Falha ao gravar romfs.bin (cartão cheio?)", "Failed to write romfs.bin (SD card full?)", "Error al escribir romfs.bin (¿tarjeta llena?)");
+                return false;
+            }
             advanced(out_used);
             out_used = 0;
             return true;
@@ -1141,12 +1179,15 @@ struct CompressionLayer {
             const uint64_t length = (k + 1 < blocks.size() ? blocks[k + 1].virt : virtual_size) - b.virt;
             if (b.type == 3) {
                 packed.resize(b.size);
-                if (!read_buffered(b.phys, packed.data(), packed.size())) { error = "Falha ao ler bloco comprimido da RomFS"; return false; }
+                if (!read_buffered(b.phys, packed.data(), packed.size())) {
+                    error = tr("Falha ao ler bloco comprimido da RomFS", "Failed to read compressed RomFS block", "Error al leer bloque comprimido de RomFS");
+                    return false;
+                }
                 if (out_used + length > out_cap) {
                     if (!flush_out()) return false;
                 }
                 if (nx2_lz4_decompress_safe(packed.data(), packed.size(), buf.data() + out_used, static_cast<size_t>(length)) != 0) {
-                    error = "Bloco LZ4 da RomFS corrompido";
+                    error = tr("Bloco LZ4 da RomFS corrompido", "Corrupted RomFS LZ4 block", "Bloque LZ4 de RomFS dañado");
                     return false;
                 }
                 out_used += static_cast<size_t>(length);
@@ -1157,7 +1198,10 @@ struct CompressionLayer {
                 if (out_used == out_cap && !flush_out()) return false;
                 const size_t take = static_cast<size_t>(std::min<uint64_t>(out_cap - out_used, length - done));
                 if (b.type == 1) std::memset(buf.data() + out_used, 0, take);
-                else if (!read_buffered(b.phys + done, buf.data() + out_used, take)) { error = "Falha ao ler a RomFS"; return false; }
+                else if (!read_buffered(b.phys + done, buf.data() + out_used, take)) {
+                    error = tr("Falha ao ler a RomFS", "Failed to read RomFS", "Error al leer RomFS");
+                    return false;
+                }
                 out_used += take;
                 done += take;
             }
@@ -1181,7 +1225,10 @@ bool write_romfs_level(const CompressionLayer::LevelReader& read_level, uint64_t
     const std::string& label = part_size ? label_parts : label_whole;
     if (progress && total_bytes > 0) progress(fmt_progress(label, done_bytes, total_bytes, 0), std::min(1.0, double(done_bytes) / double(total_bytes)));
     PartedFile out;
-    if (!out.open(dst, part_size)) { error = "Falha ao criar romfs.bin"; return false; }
+    if (!out.open(dst, part_size)) {
+        error = tr("Falha ao criar romfs.bin", "Failed to create romfs.bin", "Error al crear romfs.bin");
+        return false;
+    }
     uint64_t written = 0;
     const auto advanced = [&](uint64_t n) {
         written += n;
@@ -1196,21 +1243,21 @@ bool write_romfs_level(const CompressionLayer::LevelReader& read_level, uint64_t
     else
         for (uint64_t pos = 0; ok && pos < size;) {
             const size_t take = static_cast<size_t>(std::min<uint64_t>(buf.size(), size - pos));
-            if (!read_level(pos, buf.data(), take)) { error = "Falha ao ler a RomFS"; ok = false; break; }
-            if (!out.write(buf.data(), take)) { error = "Falha ao gravar romfs.bin (cartão cheio?)"; ok = false; break; }
+            if (!read_level(pos, buf.data(), take)) { error = tr("Falha ao ler a RomFS", "Failed to read RomFS", "Error al leer RomFS"); ok = false; break; }
+            if (!out.write(buf.data(), take)) { error = tr("Falha ao gravar romfs.bin (cartão cheio?)", "Failed to write romfs.bin (SD card full?)", "Error al escribir romfs.bin (¿tarjeta llena?)"); ok = false; break; }
             pos += take;
             advanced(take);
         }
-    if (!out.close() && ok) { error = "Falha ao fechar romfs.bin"; ok = false; }
+    if (!out.close() && ok) { error = tr("Falha ao fechar romfs.bin", "Failed to close romfs.bin", "Error al cerrar romfs.bin"); ok = false; }
     return ok;
 }
 
 bool parse_container_entries(const Input& input, std::vector<Entry>& entries, std::string& error) {
     entries.clear();
-    if (input.size() < 0x200) { error = "Arquivo muito pequeno"; return false; }
+    if (input.size() < 0x200) { error = tr("Arquivo muito pequeno", "File is too small", "Archivo demasiado pequeño"); return false; }
     auto probe = input.read(0, 0x200);
     if (std::memcmp(probe.data(), "PFS0", 4) == 0) {
-        if (!read_pfs0(input, 0, input.size(), entries)) { error = "Tabela PFS0 inválida"; return false; }
+        if (!read_pfs0(input, 0, input.size(), entries)) { error = tr("Tabela PFS0 inválida", "Invalid PFS0 table", "Tabla PFS0 no válida"); return false; }
         return true;
     }
     if (std::memcmp(probe.data() + 0x100, "HEAD", 4) == 0) {
@@ -1219,7 +1266,7 @@ bool parse_container_entries(const Input& input, std::vector<Entry>& entries, st
         std::vector<Entry> parts;
         if (hfs_off >= input.size() || hfs_sz == 0 || hfs_sz > input.size() - hfs_off ||
             !read_hfs0(input, hfs_off, input.size() - hfs_off, parts)) {
-            error = "Cabeçalho XCI inválido";
+            error = tr("Cabeçalho XCI inválido", "Invalid XCI header", "Cabecera XCI no válida");
             return false;
         }
         for (const auto& p : parts) {
@@ -1228,10 +1275,12 @@ bool parse_container_entries(const Input& input, std::vector<Entry>& entries, st
                 break;
             }
         }
-        error = "Partição secure não encontrada no XCI";
+        error = tr("Partição secure não encontrada no XCI", "Secure partition not found in XCI", "Partición secure no encontrada en el XCI");
         return false;
     }
-    error = "Formato não suportado (esperado NSP, NSZ ou XCI)";
+    error = tr("Formato não suportado (esperado NSP, NSZ ou XCI)",
+               "Unsupported format (expected NSP, NSZ, or XCI)",
+               "Formato no compatible (se esperaba NSP, NSZ o XCI)");
     return false;
 }
 
@@ -1255,12 +1304,12 @@ bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
                            uint64_t r1_off, uint64_t r1_sz, PartedFile* r1_file,
                            uint64_t& done_bytes, uint64_t total_bytes, uint64_t& last_report_bytes,
                            const Sw1Progress& progress, const std::string& label, std::string& error) {
-    if (ncz_entry.size < 0x4010) { error = "Arquivo NCZ truncado"; return false; }
+    if (ncz_entry.size < 0x4010) { error = tr("Arquivo NCZ truncado", "Truncated NCZ file", "Archivo NCZ truncado"); return false; }
     uint8_t sect_hdr[0x10]{};
     reader.read(ncz_entry.offset + 0x4000, sect_hdr, sizeof(sect_hdr));
-    if (std::memcmp(sect_hdr, "NCZSECTN", 8) != 0) { error = "Cabeçalho NCZSECTN inválido"; return false; }
+    if (std::memcmp(sect_hdr, "NCZSECTN", 8) != 0) { error = tr("Cabeçalho NCZSECTN inválido", "Invalid NCZSECTN header", "Cabecera NCZSECTN no válida"); return false; }
     const uint64_t sect_count = rd64(sect_hdr + 8);
-    if (sect_count == 0 || sect_count > 1024) { error = "Contagem de seções NCZ inválida"; return false; }
+    if (sect_count == 0 || sect_count > 1024) { error = tr("Contagem de seções NCZ inválida", "Invalid NCZ section count", "Número de secciones NCZ no válido"); return false; }
     uint64_t zpos = 0x4010 + sect_count * 0x40;
     bool has_nczblock = false;
     uint64_t ncz_block_size = 0, ncz_decomp_size = 0;
@@ -1273,7 +1322,7 @@ bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
             const uint32_t nblocks = rd32(bhdr + 0x0C);
             ncz_decomp_size = rd64(bhdr + 0x10);
             if (bexp < 14 || bexp > 26 || nblocks == 0 || zpos + 0x18 + uint64_t(nblocks) * 4 > ncz_entry.size) {
-                error = "Cabeçalho NCZBLOCK inválido";
+                error = tr("Cabeçalho NCZBLOCK inválido", "Invalid NCZBLOCK header", "Cabecera NCZBLOCK no válida");
                 return false;
             }
             ncz_block_size = 1ull << bexp;
@@ -1285,7 +1334,7 @@ bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
             has_nczblock = true;
         }
     }
-    if (zpos >= ncz_entry.size) { error = "Fluxo Zstd ausente no NCZ"; return false; }
+    if (zpos >= ncz_entry.size) { error = tr("Fluxo Zstd ausente no NCZ", "Missing Zstd stream in NCZ", "Flujo Zstd ausente en el NCZ"); return false; }
     if (r0_vec && r0_sz > 0) r0_vec->assign(static_cast<size_t>(r0_sz), 0);
     const uint64_t need_end = std::max(r0_sz > 0 ? r0_off + r0_sz : uint64_t(0),
                                        r1_sz > 0 ? r1_off + r1_sz : uint64_t(0));
@@ -1299,7 +1348,9 @@ bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
             const size_t wn = static_cast<size_t>(s1 - s0);
             if (r0_vec) std::memcpy(r0_vec->data() + (s0 - r0_off), ptr + (s0 - seg_start), wn);
             if (r0_file && !r0_file->write(ptr + (s0 - seg_start), wn)) {
-                error = "Falha ao gravar arquivo descomprimido do NSZ (cartão cheio?)";
+                error = tr("Falha ao gravar arquivo descomprimido do NSZ (cartão cheio?)",
+                           "Failed to write decompressed NSZ file (SD card full?)",
+                           "Error al escribir el archivo descomprimido del NSZ (¿tarjeta llena?)");
                 ok = false;
                 return;
             }
@@ -1309,7 +1360,9 @@ bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
             const uint64_t s0 = std::max(seg_start, r1_off), s1 = std::min(seg_end, r1_off + r1_sz);
             const size_t wn = static_cast<size_t>(s1 - s0);
             if (r1_file && !r1_file->write(ptr + (s0 - seg_start), wn)) {
-                error = "Falha ao gravar arquivo descomprimido do NSZ (cartão cheio?)";
+                error = tr("Falha ao gravar arquivo descomprimido do NSZ (cartão cheio?)",
+                           "Failed to write decompressed NSZ file (SD card full?)",
+                           "Error al escribir el archivo descomprimido del NSZ (¿tarjeta llena?)");
                 ok = false;
                 return;
             }
@@ -1328,7 +1381,7 @@ bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
             const size_t expected_out = static_cast<size_t>(std::min<uint64_t>(ncz_block_size, rem));
             const size_t in_sz = ncz_block_sizes[b];
             if (expected_out == 0 || in_sz == 0 || zpos + in_sz > ncz_entry.size) {
-                error = "Bloco NCZBLOCK truncado";
+                error = tr("Bloco NCZBLOCK truncado", "Truncated NCZBLOCK block", "Bloque NCZBLOCK truncado");
                 ok = false;
                 break;
             }
@@ -1344,7 +1397,7 @@ bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
             } else {
                 const size_t rc = ZSTD_decompress(bout.data(), expected_out, bin.data(), in_sz);
                 if (ZSTD_isError(rc) || rc != expected_out) {
-                    error = "Erro Zstd no bloco NSZ #" + std::to_string(b);
+                    error = std::string(tr("Erro Zstd no bloco NSZ #", "Zstd error in NSZ block #", "Error Zstd en el bloque NSZ #")) + std::to_string(b);
                     ok = false;
                     break;
                 }
@@ -1363,7 +1416,11 @@ bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
             while (zin.pos < zin.size && virt < need_end && ok) {
                 ZSTD_outBuffer zout{zout_buf.data(), zout_buf.size(), 0};
                 const size_t rc = ZSTD_decompressStream(zds, &zout, &zin);
-                if (ZSTD_isError(rc)) { error = "Erro Zstd no NSZ (código " + std::to_string(static_cast<unsigned>(0 - rc)) + ")"; ok = false; break; }
+                if (ZSTD_isError(rc)) {
+                    error = std::string(tr("Erro Zstd no NSZ (código ", "Zstd error in NSZ (code ", "Error Zstd en el NSZ (código ")) + std::to_string(static_cast<unsigned>(0 - rc)) + ")";
+                    ok = false;
+                    break;
+                }
                 if (zout.pos > 0) emit(zout_buf.data(), zout.pos);
                 if (rc == 0 && zin.pos < zin.size) ZSTD_initDStream(zds);
             }
@@ -1376,12 +1433,15 @@ bool decompress_ncz_ranges(CachedReader& reader, const Entry& ncz_entry,
 bool unpack_exefs_buffer(const std::vector<uint8_t>& exefs_buf, const std::filesystem::path& stage,
                          Sw1ExtractInfo& info, std::string& error) {
     if (exefs_buf.size() < 0x10 || std::memcmp(exefs_buf.data(), "PFS0", 4) != 0) {
-        error = "ExeFS PFS0 inválido no NSZ";
+        error = tr("ExeFS PFS0 inválido no NSZ", "Invalid ExeFS PFS0 in NSZ", "ExeFS PFS0 no válido en el NSZ");
         return false;
     }
     const uint32_t fcount = rd32(exefs_buf.data() + 4), str_sz = rd32(exefs_buf.data() + 8);
     const size_t tsz = size_t(fcount) * 0x18 + str_sz;
-    if (fcount == 0 || fcount > 256 || 0x10 + tsz > exefs_buf.size()) { error = "Tabela ExeFS inválida no NSZ"; return false; }
+    if (fcount == 0 || fcount > 256 || 0x10 + tsz > exefs_buf.size()) {
+        error = tr("Tabela ExeFS inválida no NSZ", "Invalid ExeFS table in NSZ", "Tabla ExeFS no válida en el NSZ");
+        return false;
+    }
     const uint8_t* strs = exefs_buf.data() + 0x10 + size_t(fcount) * 0x18;
     const size_t pdata = 0x10 + tsz;
     std::vector<std::string> present_mods;
@@ -1395,7 +1455,10 @@ bool unpack_exefs_buffer(const std::vector<uint8_t>& exefs_buf, const std::files
         const std::string name(reinterpret_cast<const char*>(strs + noff), nlen);
         present_mods.push_back(name);
         std::ofstream modf(stage / "exefs" / std::filesystem::u8path(name), std::ios::binary);
-        if (!modf) { error = "Falha ao gravar exefs/" + name; return false; }
+        if (!modf) {
+            error = std::string(tr("Falha ao gravar exefs/", "Failed to write exefs/", "Error al escribir exefs/")) + name;
+            return false;
+        }
         modf.write(reinterpret_cast<const char*>(exefs_buf.data() + pdata + off), static_cast<std::streamsize>(sz));
         if (name == "main.npdm") parse_npdm_bytes(exefs_buf.data() + pdata + off, static_cast<size_t>(sz), info);
     }
@@ -1488,11 +1551,13 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
     namespace fs = std::filesystem;
     std::error_code ec;
     if (!force_reextract && read_extracted_sw1_info(out_dir, info)) {
-        if (progress) progress("Jogo já extraído; pronto para iniciar", 1.0);
+        if (progress) progress(tr("Jogo já extraído; pronto para iniciar", "Game already extracted; ready to launch", "Juego ya extraído; listo para iniciar"), 1.0);
         return true;
     }
     if (!keys.has_header_key) {
-        error = "Coloque prod.keys em /switch/prod.keys";
+        error = tr("Coloque prod.keys em /switch/prod.keys",
+                   "Place prod.keys in /switch/prod.keys",
+                   "Coloca prod.keys en /switch/prod.keys");
         return false;
     }
 
@@ -1549,13 +1614,17 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         }
     }
     if (!has_prog) {
-        error = "NCA/NCZ de programa não encontrado (verifique se é o jogo base e se prod.keys está completo)";
+        error = tr("NCA/NCZ de programa não encontrado (verifique se é o jogo base e se prod.keys está completo)",
+                   "Program NCA/NCZ not found (verify it is the base game and prod.keys is complete)",
+                   "NCA/NCZ de programa no encontrado (comprueba que es el juego base y que prod.keys está completo)");
         return false;
     }
 
     uint8_t body_key[16]{};
     if (!derive_nca_body_key(prog_hdr, keys, tickets, body_key)) {
-        error = "Chave do NCA ausente em prod.keys (titlekek/key_area_key_application)";
+        error = tr("Chave do NCA ausente em prod.keys (titlekek/key_area_key_application)",
+                   "NCA key missing from prod.keys (titlekek/key_area_key_application)",
+                   "Falta la clave del NCA en prod.keys (titlekek/key_area_key_application)");
         return false;
     }
 
@@ -1585,7 +1654,9 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         }
     }
     if (exefs_sec < 0 || exefs_size < 0x10) {
-        error = "Seção ExeFS não encontrada no NCA do jogo";
+        error = tr("Seção ExeFS não encontrada no NCA do jogo",
+                   "ExeFS section not found in game NCA",
+                   "Sección ExeFS no encontrada en el NCA del juego");
         return false;
     }
 
@@ -1601,7 +1672,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         std::vector<Entry> uentries;
         std::string uerr;
         if (!parse_container_entries(*update_input, uentries, uerr)) {
-            error = "Update inválido: " + uerr;
+            error = std::string(tr("Update inválido: ", "Invalid update: ", "Actualización no válida: ")) + uerr;
             return false;
         }
         std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>> utickets;
@@ -1636,7 +1707,9 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             }
         }
         if (has_upd && !derive_nca_body_key(upd_hdr, keys, utickets, upd_key)) {
-            error = "Chave do update ausente em prod.keys (titlekek/key_area_key_application)";
+            error = tr("Chave do update ausente em prod.keys (titlekek/key_area_key_application)",
+                       "Update key missing from prod.keys (titlekek/key_area_key_application)",
+                       "Falta la clave de la actualización en prod.keys (titlekek/key_area_key_application)");
             return false;
         }
     } else if (has_emb_upd && ((rd64(emb_upd_hdr + 0x210) & ~0xFFFull) == base_tid)) {
@@ -1646,7 +1719,9 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         upd_is_ncz = emb_upd_is_ncz;
         upd_from_base = true;
         if (!derive_nca_body_key(upd_hdr, keys, tickets, upd_key)) {
-            error = "Chave do update embutido ausente em prod.keys";
+            error = tr("Chave do update embutido ausente em prod.keys",
+                       "Embedded update key missing from prod.keys",
+                       "Falta la clave de la actualización integrada en prod.keys");
             return false;
         }
     }
@@ -1674,7 +1749,9 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             }
         }
         if (upd_exefs_sec < 0) {
-            error = "Seção ExeFS não encontrada no update";
+            error = tr("Seção ExeFS não encontrada no update",
+                       "ExeFS section not found in update",
+                       "Sección ExeFS no encontrada en la actualización");
             return false;
         }
     }
@@ -1717,9 +1794,11 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
 
         if (prog_is_ncz && !has_upd) {
 #ifdef __SWITCH2__
-            if (exefs_size > (256u << 20)) { error = "ExeFS muito grande para NCZ"; fs::remove_all(stage, ec); return false; }
+            if (exefs_size > (256u << 20)) { error = tr("ExeFS muito grande para NCZ", "ExeFS too large for NCZ", "ExeFS demasiado grande para NCZ"); fs::remove_all(stage, ec); return false; }
             if (romfs_sec >= 0 && CompressionLayer::present(prog_hdr + 0x400 + romfs_sec * 0x200)) {
-                error = "RomFS com compressão de NCA em NSZ ainda não é suportada: use o NSP do jogo";
+                error = tr("RomFS com compressão de NCA em NSZ ainda não é suportada: use o NSP do jogo",
+                           "NCA-compressed RomFS inside NSZ is not supported yet: use the game's NSP",
+                           "RomFS con compresión NCA en NSZ aún no es compatible: usa el NSP del juego");
                 fs::remove_all(stage, ec);
                 return false;
             }
@@ -1728,16 +1807,17 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             PartedFile* romfs_out = nullptr;
             if (romfs_sec >= 0 && romfs_size >= 0x50) {
                 if (!romfs_file.open(romfs_bin, parted_size_for(romfs_bin, romfs_size))) {
-                    error = "Falha ao criar romfs.bin"; fs::remove_all(stage, ec); return false;
+                    error = tr("Falha ao criar romfs.bin", "Failed to create romfs.bin", "Error al crear romfs.bin"); fs::remove_all(stage, ec); return false;
                 }
                 romfs_out = &romfs_file;
             }
             std::vector<uint8_t> exefs_buf;
-            if (progress) progress(fmt_progress("Descomprimindo NSZ", 0, total_bytes, 0), 0.0);
+            const std::string nsz_label = tr("Descomprimindo NSZ", "Decompressing NSZ", "Descomprimiendo NSZ");
+            if (progress) progress(fmt_progress(nsz_label, 0, total_bytes, 0), 0.0);
             const bool ok_ncz = decompress_ncz_ranges(reader, prog_entry, exefs_off, exefs_size, &exefs_buf, nullptr,
                                                       romfs_sec >= 0 ? romfs_off : 0, romfs_sec >= 0 ? romfs_size : 0, romfs_out,
-                                                      done_bytes, total_bytes, last_report_bytes, progress, "Descomprimindo NSZ", error);
-            if (romfs_out && !romfs_out->close()) { error = "Falha ao fechar romfs.bin"; fs::remove_all(stage, ec); return false; }
+                                                      done_bytes, total_bytes, last_report_bytes, progress, nsz_label, error);
+            if (romfs_out && !romfs_out->close()) { error = tr("Falha ao fechar romfs.bin", "Failed to close romfs.bin", "Error al cerrar romfs.bin"); fs::remove_all(stage, ec); return false; }
             if (!ok_ncz || !unpack_exefs_buffer(exefs_buf, stage, info, error)) {
                 fs::remove_all(stage, ec);
                 return false;
@@ -1745,7 +1825,9 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
 #else
             (void)romfs_sec_size;
             (void)upd_romfs_sec_size;
-            error = "Extração de NSZ disponível apenas no console Switch 2";
+            error = tr("Extração de NSZ disponível apenas no console Switch 2",
+                       "NSZ extraction is only available on the Switch 2 console",
+                       "La extracción de NSZ solo está disponible en la consola Switch 2");
             fs::remove_all(stage, ec);
             return false;
 #endif
@@ -1766,33 +1848,35 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             if (prog_is_ncz && romfs_sec >= 0 && upd_is_bktr) {
                 PartedFile bf;
                 if (!bf.open(base_tmp_path, parted_size_for(base_tmp_path, romfs_sec_size))) {
-                    error = std::string("Falha ao criar base_sec.tmp (") + std::strerror(errno) + ")"; fs::remove_all(stage, ec); return false;
+                    error = std::string(tr("Falha ao criar base_sec.tmp (", "Failed to create base_sec.tmp (", "Error al crear base_sec.tmp (")) + std::strerror(errno) + ")"; fs::remove_all(stage, ec); return false;
                 }
                 uint64_t bdone = 0, blast = 0;
-                if (progress) progress(fmt_progress("Descomprimindo Base (NSZ)", 0, romfs_sec_size, 0), 0.0);
+                const std::string b_label = tr("Descomprimindo Base (NSZ)", "Decompressing Base (NSZ)", "Descomprimiendo base (NSZ)");
+                if (progress) progress(fmt_progress(b_label, 0, romfs_sec_size, 0), 0.0);
                 const bool bok = decompress_ncz_ranges(reader, prog_entry, romfs_sec_base, romfs_sec_size, nullptr, &bf,
-                                                       0, 0, nullptr, bdone, romfs_sec_size, blast, progress, "Descomprimindo Base (NSZ)", error);
+                                                       0, 0, nullptr, bdone, romfs_sec_size, blast, progress, b_label, error);
                 if (!bf.close() || !bok) { fs::remove_all(stage, ec); return false; }
                 base_tmp_in = std::make_unique<Input>(base_tmp_path);
                 base_tmp_r = std::make_unique<CachedReader>(*base_tmp_in);
                 use_base_tmp = true;
             }
             if (upd_is_ncz) {
-                if (upd_exefs_size > (256u << 20)) { error = "ExeFS do update NSZ muito grande"; fs::remove_all(stage, ec); return false; }
+                if (upd_exefs_size > (256u << 20)) { error = tr("ExeFS do update NSZ muito grande", "Update NSZ ExeFS is too large", "El ExeFS del NSZ de actualización es demasiado grande"); fs::remove_all(stage, ec); return false; }
                 PartedFile uf_file;
                 PartedFile* uf = nullptr;
                 if (upd_romfs_sec >= 0 && upd_romfs_sec_size > 0) {
                     if (!uf_file.open(upd_tmp_path, parted_size_for(upd_tmp_path, upd_romfs_sec_size))) {
-                        error = std::string("Falha ao criar upd_sec.tmp (") + std::strerror(errno) + ")"; fs::remove_all(stage, ec); return false;
+                        error = std::string(tr("Falha ao criar upd_sec.tmp (", "Failed to create upd_sec.tmp (", "Error al crear upd_sec.tmp (")) + std::strerror(errno) + ")"; fs::remove_all(stage, ec); return false;
                     }
                     uf = &uf_file;
                 }
                 uint64_t udone = 0, ulast = 0;
                 const uint64_t utot = upd_exefs_size + (uf ? upd_romfs_sec_size : 0);
-                if (progress) progress(fmt_progress("Descomprimindo Update (NSZ)", 0, utot, 0), 0.0);
+                const std::string u_label = tr("Descomprimindo Update (NSZ)", "Decompressing Update (NSZ)", "Descomprimiendo actualización (NSZ)");
+                if (progress) progress(fmt_progress(u_label, 0, utot, 0), 0.0);
                 const bool uok = decompress_ncz_ranges(upd_raw_r, upd_entry, upd_exefs_off, upd_exefs_size, &upd_ncz_exefs, nullptr,
                                                        uf ? upd_romfs_sec_base : 0, uf ? upd_romfs_sec_size : 0, uf,
-                                                       udone, utot, ulast, progress, "Descomprimindo Update (NSZ)", error);
+                                                       udone, utot, ulast, progress, u_label, error);
                 if (uf && !uf->close()) { fs::remove_all(stage, ec); return false; }
                 if (!uok) { fs::remove_all(stage, ec); return false; }
                 if (uf) {
@@ -1804,7 +1888,9 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
 #else
             (void)romfs_sec_size;
             (void)upd_romfs_sec_size;
-            error = "Extração de NSZ disponível apenas no console Switch 2";
+            error = tr("Extração de NSZ disponível apenas no console Switch 2",
+                       "NSZ extraction is only available on the Switch 2 console",
+                       "La extracción de NSZ solo está disponible en la consola Switch 2");
             fs::remove_all(stage, ec);
             return false;
 #endif
@@ -1813,7 +1899,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         // 1) Extract ExeFS (PFS0) — from update when paired, otherwise from base
         if (has_upd && upd_is_ncz) {
 #ifdef __SWITCH2__
-            if (progress) progress(fmt_progress("Extraindo ExeFS (Update)", 0, total_bytes, 0), 0.0);
+            if (progress) progress(fmt_progress(tr("Extraindo ExeFS (Update)", "Extracting ExeFS (Update)", "Extrayendo ExeFS (actualización)"), 0, total_bytes, 0), 0.0);
             if (!unpack_exefs_buffer(upd_ncz_exefs, stage, info, error)) { fs::remove_all(stage, ec); return false; }
             done_bytes += upd_exefs_size;
 #endif
@@ -1825,12 +1911,13 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         const uint8_t* exefs_ctr = has_upd ? (upd_hdr + 0x400 + upd_exefs_sec * 0x200 + 0x140)
                                            : (prog_hdr + 0x400 + exefs_sec * 0x200 + 0x140);
         const bool cur_exefs_enc = has_upd ? upd_exefs_enc : exefs_enc;
-        if (progress) progress(fmt_progress(has_upd ? "Extraindo ExeFS (Update)" : "Extraindo ExeFS", 0, total_bytes, 0), 0.0);
+        if (progress) progress(fmt_progress(has_upd ? tr("Extraindo ExeFS (Update)", "Extracting ExeFS (Update)", "Extrayendo ExeFS (actualización)")
+                                                    : tr("Extraindo ExeFS", "Extracting ExeFS", "Extrayendo ExeFS"), 0, total_bytes, 0), 0.0);
         uint8_t phead[0x10]{};
         read_ctr_cached(exefs_r, exefs_nca_off, cur_exefs_off, cur_exefs_key, exefs_ctr, phead, sizeof(phead), tmp, cur_exefs_enc);
-        if (std::memcmp(phead, "PFS0", 4) != 0) { error = "ExeFS PFS0 inválido"; fs::remove_all(stage, ec); return false; }
+        if (std::memcmp(phead, "PFS0", 4) != 0) { error = tr("ExeFS PFS0 inválido", "Invalid ExeFS PFS0", "ExeFS PFS0 no válido"); fs::remove_all(stage, ec); return false; }
         const uint32_t fcount = rd32(phead + 4), str_sz = rd32(phead + 8);
-        if (fcount == 0 || fcount > 256 || str_sz > 0x10000) { error = "Tabela ExeFS inválida"; fs::remove_all(stage, ec); return false; }
+        if (fcount == 0 || fcount > 256 || str_sz > 0x10000) { error = tr("Tabela ExeFS inválida", "Invalid ExeFS table", "Tabla ExeFS no válida"); fs::remove_all(stage, ec); return false; }
         const size_t tsz = size_t(fcount) * 0x18 + str_sz;
         std::vector<uint8_t> tbl(tsz);
         read_ctr_cached(exefs_r, exefs_nca_off, cur_exefs_off + 0x10, cur_exefs_key, exefs_ctr, tbl.data(), tsz, tmp, cur_exefs_enc);
@@ -1850,7 +1937,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             const fs::path dst = stage / "exefs" / fs::u8path(name);
             if (!stream_ctr_to_file(exefs_r, exefs_nca_off, pdata + off, sz, cur_exefs_key, exefs_ctr, dst,
                                     buf, tmp, done_bytes, total_bytes, files_done, false, last_report_bytes,
-                                    progress, "Extraindo ExeFS (" + name + ")", error, cur_exefs_enc)) {
+                                    progress, std::string(tr("Extraindo ExeFS (", "Extracting ExeFS (", "Extrayendo ExeFS (")) + name + ")", error, cur_exefs_enc)) {
                 fs::remove_all(stage, ec);
                 return false;
             }
@@ -1873,7 +1960,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
 
         // 2) Extract RomFS — with BKTR patch when update is paired, otherwise base RomFS
         if (has_upd && upd_romfs_sec >= 0 && upd_romfs_size >= 0x50 && upd_is_bktr) {
-            if (romfs_sec < 0) { error = "Update BKTR exige RomFS do jogo base"; fs::remove_all(stage, ec); return false; }
+            if (romfs_sec < 0) { error = tr("Update BKTR exige RomFS do jogo base", "BKTR update requires base game RomFS", "La actualización BKTR requiere el RomFS del juego base"); fs::remove_all(stage, ec); return false; }
             const fs::path romfs_bin = stage / "romfs.bin";
             CachedReader& br = use_base_tmp ? *base_tmp_r : reader;
             const uint64_t b_nca = use_base_tmp ? 0 : prog_entry.offset;
@@ -1888,7 +1975,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
             const uint8_t* upd_rctr = upd_fsh + 0x140;
             BktrPatch bktr;
             if (!bktr.load(ur, u_nca, u_sec, upd_key, upd_rctr, upd_fsh, u_enc, tmp, upd_romfs_sec_base)) {
-                error = "Tabela BKTR do update inválida";
+                error = tr("Tabela BKTR do update inválida", "Invalid update BKTR table", "Tabla BKTR de la actualización no válida");
                 fs::remove_all(stage, ec);
                 return false;
             }
@@ -1898,7 +1985,10 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                                  ur, u_nca, u_sec, upd_key, upd_rctr, u_enc, tmp);
             };
             if (!write_romfs_level(read_level, upd_romfs_size, upd_fsh, romfs_bin, buf, done_bytes, total_bytes, last_report_bytes,
-                                   progress, "Aplicando Update (RomFS)", "Aplicando Update (RomFS em partes, FAT32)", error)) {
+                                   progress,
+                                   tr("Aplicando Update (RomFS)", "Applying Update (RomFS)", "Aplicando actualización (RomFS)"),
+                                   tr("Aplicando Update (RomFS em partes, FAT32)", "Applying Update (split RomFS, FAT32)", "Aplicando actualización (RomFS dividido, FAT32)"),
+                                   error)) {
                 fs::remove_all(stage, ec);
                 return false;
             }
@@ -1916,7 +2006,10 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 return true;
             };
             if (!write_romfs_level(read_level, upd_romfs_size, upd_fsh, romfs_bin, buf, done_bytes, total_bytes, last_report_bytes,
-                                   progress, "Extraindo RomFS (Update)", "Extraindo RomFS (Update, em partes, FAT32)", error)) {
+                                   progress,
+                                   tr("Extraindo RomFS (Update)", "Extracting RomFS (Update)", "Extrayendo RomFS (actualización)"),
+                                   tr("Extraindo RomFS (Update, em partes, FAT32)", "Extracting RomFS (Update, split, FAT32)", "Extrayendo RomFS (actualización, dividido, FAT32)"),
+                                   error)) {
                 fs::remove_all(stage, ec);
                 return false;
             }
@@ -1932,11 +2025,11 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 // (kaiHEN 20261201+), as one file of 4 GiB or more can't be stored loose either.
                 uint8_t rhead[0x50]{};
                 read_ctr_cached(reader, prog_entry.offset, romfs_off, body_key, romfs_ctr, rhead, sizeof(rhead), tmp, romfs_enc);
-                if (rd64(rhead) != 0x50) { error = "Cabeçalho RomFS inválido"; fs::remove_all(stage, ec); return false; }
+                if (rd64(rhead) != 0x50) { error = tr("Cabeçalho RomFS inválido", "Invalid RomFS header", "Cabecera RomFS no válida"); fs::remove_all(stage, ec); return false; }
                 const uint64_t d_off = rd64(rhead + 0x18), d_sz = rd64(rhead + 0x20);
                 const uint64_t f_off = rd64(rhead + 0x38), f_sz = rd64(rhead + 0x40);
                 const uint64_t data_off = rd64(rhead + 0x48);
-                if (d_sz > (32u << 20) || f_sz > (64u << 20)) { error = "Tabelas RomFS muito grandes"; fs::remove_all(stage, ec); return false; }
+                if (d_sz > (32u << 20) || f_sz > (64u << 20)) { error = tr("Tabelas RomFS muito grandes", "RomFS tables are too large", "Tablas RomFS demasiado grandes"); fs::remove_all(stage, ec); return false; }
                 std::vector<uint8_t> dirs(static_cast<size_t>(d_sz)), files(static_cast<size_t>(f_sz));
                 read_ctr_cached(reader, prog_entry.offset, romfs_off + d_off, body_key, romfs_ctr, dirs.data(), dirs.size(), tmp, romfs_enc);
                 read_ctr_cached(reader, prog_entry.offset, romfs_off + f_off, body_key, romfs_ctr, files.data(), files.size(), tmp, romfs_enc);
@@ -1948,7 +2041,7 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                 loose = largest < 0xFFFFF000ull;
                 if (loose) {
                     info.romfs_is_dir = true;
-                    if (progress) progress(fmt_progress("Extraindo RomFS (FAT32)", done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
+                    if (progress) progress(fmt_progress(tr("Extraindo RomFS (FAT32)", "Extracting RomFS (FAT32)", "Extrayendo RomFS (FAT32)"), done_bytes, total_bytes, 0), double(done_bytes) / double(total_bytes));
                     if (!extract_loose_romfs_dir(reader, prog_entry.offset, romfs_off, data_off, dirs, files, 0,
                                                  stage / "romfs", body_key, romfs_ctr, buf, tmp, done_bytes, total_bytes,
                                                  files_done, last_report_bytes, progress, error, romfs_enc)) {
@@ -1964,7 +2057,10 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
                     return true;
                 };
                 if (!write_romfs_level(read_level, romfs_size, romfs_fsh, romfs_bin, buf, done_bytes, total_bytes, last_report_bytes,
-                                       progress, "Extraindo RomFS", "Extraindo RomFS (em partes, FAT32)", error)) {
+                                       progress,
+                                       tr("Extraindo RomFS", "Extracting RomFS", "Extrayendo RomFS"),
+                                       tr("Extraindo RomFS (em partes, FAT32)", "Extracting RomFS (split, FAT32)", "Extrayendo RomFS (dividido, FAT32)"),
+                                       error)) {
                     fs::remove_all(stage, ec);
                     return false;
                 }
@@ -1977,11 +2073,11 @@ bool extract_sw1_for_layered(const Input& input, const KeySet& keys, const std::
         } // end !(prog_is_ncz && !has_upd)
 
         if (!write_info_txt(stage / "info.txt", info)) {
-            error = "Não foi possível gravar info.txt";
+            error = tr("Não foi possível gravar info.txt", "Could not write info.txt", "No se pudo escribir info.txt");
             fs::remove_all(stage, ec);
             return false;
         }
-        if (progress) progress("Extração concluída", 1.0);
+        if (progress) progress(tr("Extração concluída", "Extraction complete", "Extracción completada"), 1.0);
         return true;
     } catch (...) {
         fs::remove_all(stage, ec);
@@ -1997,7 +2093,9 @@ bool find_aoc_data(const Input& input, const KeySet& keys, uint64_t app_id, std:
                    std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>>& tickets, Entry& data_entry, uint8_t hdr[0xC00],
                    std::string& error) {
     if (!keys.has_header_key) {
-        error = "Coloque prod.keys em /switch/prod.keys";
+        error = tr("Coloque prod.keys em /switch/prod.keys",
+                   "Place prod.keys in /switch/prod.keys",
+                   "Coloca prod.keys en /switch/prod.keys");
         return false;
     }
     if (!parse_container_entries(input, entries, error)) return false;
@@ -2024,9 +2122,15 @@ bool find_aoc_data(const Input& input, const KeySet& keys, uint64_t app_id, std:
         if (!found || e.size > data_entry.size) data_entry = e, std::memcpy(hdr, h.data(), 0xC00), found = true;
     }
     if (!found) {
-        error = compressed ? "DLC compactado (NSZ/NCZ) ainda não é suportado: use o NSP do DLC"
-                : other_game ? "Este DLC é de outro jogo"
-                : "NCA de dados do DLC não encontrado (verifique se é um DLC e se prod.keys está completo)";
+        error = compressed ? tr("DLC compactado (NSZ/NCZ) ainda não é suportado: use o NSP do DLC",
+                                "Compressed DLC (NSZ/NCZ) is not supported yet: use the DLC's NSP",
+                                "Los DLC comprimidos (NSZ/NCZ) aún no son compatibles: usa el NSP del DLC")
+                : other_game ? tr("Este DLC é de outro jogo",
+                                  "This DLC belongs to another game",
+                                  "Este DLC pertenece a otro juego")
+                : tr("NCA de dados do DLC não encontrado (verifique se é um DLC e se prod.keys está completo)",
+                     "DLC data NCA not found (verify it is a DLC and prod.keys is complete)",
+                     "NCA de datos del DLC no encontrado (comprueba que es un DLC y que prod.keys está completo)");
         return false;
     }
     return true;
@@ -2105,7 +2209,9 @@ bool extract_aoc_for_layered(const Input& input, const KeySet& keys, const std::
     index = uint32_t(rd64(hdr + 0x210) & 0xFFF);
     uint8_t key[16]{};
     if (!derive_nca_body_key(hdr, keys, tickets, key)) {
-        error = "Chave do DLC ausente (ticket/title.keys ou key_area_key_application em prod.keys)";
+        error = tr("Chave do DLC ausente (ticket/title.keys ou key_area_key_application em prod.keys)",
+                   "DLC key missing (ticket/title.keys or key_area_key_application in prod.keys)",
+                   "Falta la clave del DLC (ticket/title.keys o key_area_key_application en prod.keys)");
         return false;
     }
     int sec = -1;
@@ -2117,7 +2223,9 @@ bool extract_aoc_for_layered(const Input& input, const KeySet& keys, const std::
         const uint8_t* fsh = hdr + 0x400 + i * 0x200;
         if (fsh[2] != 0 || std::memcmp(fsh + 0x08, "IVFC", 4) != 0) continue;
         if (BktrPatch::is_bktr(fsh)) {
-            error = "DLC com patch de dados (BKTR) ainda não é suportado";
+            error = tr("DLC com patch de dados (BKTR) ainda não é suportado",
+                       "DLC with data patch (BKTR) is not supported yet",
+                       "Los DLC con parche de datos (BKTR) aún no son compatibles");
             return false;
         }
         sec = i;
@@ -2126,7 +2234,7 @@ bool extract_aoc_for_layered(const Input& input, const KeySet& keys, const std::
         enc = fsh[4] != 1;
     }
     if (sec < 0 || romfs_size < 0x50) {
-        error = "RomFS do DLC não encontrada";
+        error = tr("RomFS do DLC não encontrada", "DLC RomFS not found", "RomFS del DLC no encontrada");
         return false;
     }
     char name[8];
@@ -2137,7 +2245,7 @@ bool extract_aoc_for_layered(const Input& input, const KeySet& keys, const std::
         std::ifstream had(dir / ".ok", std::ios::binary);
         std::string seen((std::istreambuf_iterator<char>(had)), std::istreambuf_iterator<char>());
         if (had && seen == mark) {
-            if (progress) progress("DLC já extraído", 1.0);
+            if (progress) progress(tr("DLC já extraído", "DLC already extracted", "DLC ya extraído"), 1.0);
             return true;
         }
     }
@@ -2153,8 +2261,9 @@ bool extract_aoc_for_layered(const Input& input, const KeySet& keys, const std::
         };
         // (always a folder of parts, whatever the card: one layout for the module to read; through the NCA's compression
         // layer when it has one)
-        if (!write_romfs_level(read_level, romfs_size, fsh, dir, buf, done, romfs_size, last, progress, "Extraindo DLC",
-                               "Extraindo DLC", error, part_size)) {
+        const std::string dlc_label = tr("Extraindo DLC", "Extracting DLC", "Extrayendo DLC");
+        if (!write_romfs_level(read_level, romfs_size, fsh, dir, buf, done, romfs_size, last, progress, dlc_label,
+                               dlc_label, error, part_size)) {
             fs::remove_all(dir, ec);
             return false;
         }
@@ -2162,7 +2271,9 @@ bool extract_aoc_for_layered(const Input& input, const KeySet& keys, const std::
         ok << mark;
         ok.close();
         if (!ok) {
-            error = "Não foi possível gravar o marcador do DLC";
+            error = tr("Não foi possível gravar o marcador do DLC",
+                       "Could not write DLC marker",
+                       "No se pudo escribir el marcador del DLC");
             fs::remove_all(dir, ec);
             return false;
         }
@@ -2170,7 +2281,7 @@ bool extract_aoc_for_layered(const Input& input, const KeySet& keys, const std::
         fs::remove_all(dir, ec);
         throw;
     }
-    if (progress) progress("DLC extraído", 1.0);
+    if (progress) progress(tr("DLC extraído", "DLC extracted", "DLC extraído"), 1.0);
     return true;
 }
 
@@ -2322,13 +2433,15 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                              bool force_reextract) {
 #ifndef __SWITCH2__
     (void)input; (void)out_dir; (void)info; (void)progress; (void)force_reextract;
-    error = "Extração de NUP para LayeredFS disponível apenas no Switch 2";
+    error = tr("Extração de NUP para LayeredFS disponível apenas no Switch 2",
+               "NUP extraction for LayeredFS is only available on Switch 2",
+               "La extracción de NUP para LayeredFS solo está disponible en Switch 2");
     return false;
 #else
     namespace fs = std::filesystem;
     std::error_code ec;
     if (!force_reextract && read_extracted_sw1_info(out_dir, info)) {
-        if (progress) progress("Jogo já extraído; reutilizando", 1.0);
+        if (progress) progress(tr("Jogo já extraído; reutilizando", "Game already extracted; reusing", "Juego ya extraído; reutilizando"), 1.0);
         return true;
     }
     auto wr32 = [](uint8_t* p, uint32_t v) {
@@ -2349,7 +2462,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
 
     const fs::path stage = out_dir;
     try {
-        if (progress) progress("Lendo índice do NUP…", 0.0);
+        if (progress) progress(tr("Lendo índice do NUP…", "Reading NUP index…", "Leyendo índice del NUP…"), 0.0);
         archive_detail::Archive arch(input);
         auto [pkg, exefs_map] = arch.program();
         auto romfs_map = arch.romfs();
@@ -2370,12 +2483,22 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                 const size_t sl = rpath.find('/', at);
                 if (sl == std::string::npos) {
                     const std::string nm = rpath.substr(at);
-                    if (d->dirs.count(nm)) { error = "Conflito de arquivo/pasta no RomFS do NUP: " + rpath; return false; }
+                    if (d->dirs.count(nm)) {
+                        error = std::string(tr("Conflito de arquivo/pasta no RomFS do NUP: ",
+                                               "File/folder conflict in NUP RomFS: ",
+                                               "Conflicto de archivo/carpeta en el RomFS del NUP: ")) + rpath;
+                        return false;
+                    }
                     d->files[nm] = {fmeta.size, fidx};
                     break;
                 }
                 const std::string nm = rpath.substr(at, sl - at);
-                if (d->files.count(nm)) { error = "Conflito de pasta/arquivo no RomFS do NUP: " + rpath; return false; }
+                if (d->files.count(nm)) {
+                    error = std::string(tr("Conflito de pasta/arquivo no RomFS do NUP: ",
+                                           "Folder/file conflict in NUP RomFS: ",
+                                           "Conflicto de carpeta/archivo en el RomFS del NUP: ")) + rpath;
+                    return false;
+                }
                 auto& next = d->dirs[nm];
                 if (!next) next = std::make_unique<Node>();
                 d = next.get();
@@ -2484,12 +2607,12 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
         fs::remove_all(stage / "romfs", ec);
         fs::remove(stage / "info.txt", ec);
         fs::create_directories(stage / "exefs", ec);
-        if (ec) { error = "Não foi possível criar pasta exefs/"; return false; }
+        if (ec) { error = tr("Não foi possível criar pasta exefs/", "Could not create exefs/ folder", "No se pudo crear la carpeta exefs/"); return false; }
 
         CachedReader reader(input);
         std::vector<uint8_t> in_buf(4u << 20), out_buf(2u << 20);
         std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> zctx(ZSTD_createDCtx(), ZSTD_freeDCtx);
-        if (!zctx) { error = "Falha ao alocar decodificador Zstd"; return false; }
+        if (!zctx) { error = tr("Falha ao alocar decodificador Zstd", "Failed to allocate Zstd decoder", "Error al asignar el decodificador Zstd"); return false; }
 
         const auto t_start = std::chrono::steady_clock::now();
         auto report_progress = [&](const char* label) {
@@ -2510,13 +2633,15 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
         auto stream_nup_file = [&](const archive_detail::File& f, std::FILE* out, const char* label) -> bool {
             if (f.size == 0) return true;
             if (f.codec == 0) {
-                if (f.stored != f.size) { error = "Tamanho inconsistente de arquivo no NUP"; return false; }
+                if (f.stored != f.size) { error = tr("Tamanho inconsistente de arquivo no NUP", "Inconsistent file size in NUP", "Tamaño de archivo inconsistente en el NUP"); return false; }
                 uint64_t pos = 0;
                 while (pos < f.size) {
                     const size_t n = size_t(std::min<uint64_t>(in_buf.size(), f.size - pos));
                     reader.read(f.at + pos, in_buf.data(), n);
                     if (std::fwrite(in_buf.data(), 1, n, out) != n) {
-                        error = "Falha ao gravar arquivo extraído do NUP (cartão cheio?)";
+                        error = tr("Falha ao gravar arquivo extraído do NUP (cartão cheio?)",
+                                   "Failed to write file extracted from NUP (SD card full?)",
+                                   "Error al escribir el archivo extraído del NUP (¿tarjeta llena?)");
                         return false;
                     }
                     pos += n;
@@ -2540,22 +2665,24 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                         const size_t before = zin.pos;
                         rc = ZSTD_decompressStream(zctx.get(), &zout, &zin);
                         if (ZSTD_isError(rc)) {
-                            error = std::string("Erro Zstd no NUP: ") + ZSTD_getErrorName(rc);
+                            error = std::string(tr("Erro Zstd no NUP: ", "Zstd error in NUP: ", "Error Zstd en el NUP: ")) + ZSTD_getErrorName(rc);
                             return false;
                         }
                         if (zout.pos > 0) {
                             if (std::fwrite(out_buf.data(), 1, zout.pos, out) != zout.pos) {
-                                error = "Falha ao gravar arquivo descomprimido do NUP (cartão cheio?)";
+                                error = tr("Falha ao gravar arquivo descomprimido do NUP (cartão cheio?)",
+                                           "Failed to write decompressed NUP file (SD card full?)",
+                                           "Error al escribir el archivo descomprimido del NUP (¿tarjeta llena?)");
                                 return false;
                             }
                             produced += zout.pos;
                             done_bytes += zout.pos;
                             report_progress(label);
                         }
-                        if (!zout.pos && before == zin.pos) { error = "Fluxo Zstd truncado no NUP"; return false; }
+                        if (!zout.pos && before == zin.pos) { error = tr("Fluxo Zstd truncado no NUP", "Truncated Zstd stream in NUP", "Flujo Zstd truncado en el NUP"); return false; }
                     }
                 }
-                if (rc != 0 || produced != f.size) { error = "Arquivo Zstd incompleto no NUP"; return false; }
+                if (rc != 0 || produced != f.size) { error = tr("Arquivo Zstd incompleto no NUP", "Incomplete Zstd file in NUP", "Archivo Zstd incompleto en el NUP"); return false; }
                 return true;
             }
             if (f.codec == 2) {
@@ -2563,7 +2690,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                 reader.read(f.at, hdr, sizeof hdr);
                 uint32_t shift = 0, num_blocks = 0;
                 if (nx2_lz4b_parse_header(hdr, f.stored, f.size, &shift, &num_blocks) != 0) {
-                    error = "Cabeçalho LZ4B inválido no NUP";
+                    error = tr("Cabeçalho LZ4B inválido no NUP", "Invalid LZ4B header in NUP", "Cabecera LZ4B no válida en el NUP");
                     return false;
                 }
                 const uint64_t bsize = uint64_t{1} << shift;
@@ -2577,20 +2704,22 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                         const uint64_t boff = rd64(raw_offs.data() + size_t(j) * 8u);
                         const uint64_t bend = rd64(raw_offs.data() + size_t(j + 1u) * 8u);
                         const uint64_t rlen = std::min<uint64_t>(bsize, f.size - got);
-                        if (boff < table_end || bend < boff || bend > f.stored) { error = "Tabela LZ4B inválida no NUP"; return false; }
+                        if (boff < table_end || bend < boff || bend > f.stored) { error = tr("Tabela LZ4B inválida no NUP", "Invalid LZ4B table in NUP", "Tabla LZ4B no válida en el NUP"); return false; }
                         const uint64_t blen = bend - boff;
-                        if (blen == 0 || blen > rlen) { error = "Bloco LZ4B inválido no NUP"; return false; }
+                        if (blen == 0 || blen > rlen) { error = tr("Bloco LZ4B inválido no NUP", "Invalid LZ4B block in NUP", "Bloque LZ4B no válido en el NUP"); return false; }
                         if (blen == rlen) {
                             reader.read(f.at + boff, out_buf.data(), size_t(rlen));
                         } else {
                             reader.read(f.at + boff, in_buf.data(), size_t(blen));
                             if (nx2_lz4_decompress_safe(in_buf.data(), size_t(blen), out_buf.data(), size_t(rlen)) != 0) {
-                                error = "Bloco LZ4B corrompido no NUP";
+                                error = tr("Bloco LZ4B corrompido no NUP", "Corrupted LZ4B block in NUP", "Bloque LZ4B dañado en el NUP");
                                 return false;
                             }
                         }
                         if (std::fwrite(out_buf.data(), 1, size_t(rlen), out) != size_t(rlen)) {
-                            error = "Falha ao gravar arquivo LZ4B do NUP (cartão cheio?)";
+                            error = tr("Falha ao gravar arquivo LZ4B do NUP (cartão cheio?)",
+                                       "Failed to write LZ4B file from NUP (SD card full?)",
+                                       "Error al escribir el archivo LZ4B del NUP (¿tarjeta llena?)");
                             return false;
                         }
                         got += rlen;
@@ -2600,17 +2729,17 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                 }
                 return got == f.size;
             }
-            error = "Codec não suportado no NUP";
+            error = tr("Codec não suportado no NUP", "Unsupported codec in NUP", "Códec no compatible en el NUP");
             return false;
         };
 
-        if (progress) progress("Extraindo ExeFS do NUP…", 0.01);
+        if (progress) progress(tr("Extraindo ExeFS do NUP…", "Extracting ExeFS from NUP…", "Extrayendo ExeFS del NUP…"), 0.01);
         for (const auto& [nm, fidx] : exefs_map) {
             const auto fmeta = arch.file(fidx);
             const fs::path dst = stage / "exefs" / nm;
             std::FILE* fp = std::fopen(dst.string().c_str(), "wb");
-            if (!fp) { error = "Não foi possível criar exefs/" + nm; return false; }
-            const bool ok = stream_nup_file(fmeta, fp, "Extraindo ExeFS");
+            if (!fp) { error = std::string(tr("Não foi possível criar exefs/", "Could not create exefs/", "No se pudo crear exefs/")) + nm; return false; }
+            const bool ok = stream_nup_file(fmeta, fp, tr("Extraindo ExeFS", "Extracting ExeFS", "Extrayendo ExeFS"));
             if (std::fclose(fp) != 0 || !ok) return false;
         }
         static const char* const kStubMods[] = {
@@ -2643,9 +2772,11 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
             // kaiHEN 20261201+ LayeredFS reads as one image)
             const fs::path rpath = stage / "romfs.bin";
             const uint64_t part_size = parted_size_for(rpath, romfs_total_size);
-            const char* romfs_label = part_size ? "Extraindo RomFS (em partes, FAT32)" : "Extraindo RomFS";
+            const char* romfs_label = part_size
+                ? tr("Extraindo RomFS (em partes, FAT32)", "Extracting RomFS (split, FAT32)", "Extrayendo RomFS (dividido, FAT32)")
+                : tr("Extraindo RomFS", "Extracting RomFS", "Extrayendo RomFS");
             PartedFile rf;
-            if (!rf.open(rpath, part_size, true)) { error = "Não foi possível criar romfs.bin"; return false; }
+            if (!rf.open(rpath, part_size, true)) { error = tr("Não foi possível criar romfs.bin", "Could not create romfs.bin", "No se pudo crear romfs.bin"); return false; }
 
             bool ok = false;
             try {
@@ -2653,19 +2784,19 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                 auto stream_romfs_file = [&](const archive_detail::File& f) -> bool {
                     if (f.size == 0) return true;
                     if (f.codec == 0) {
-                        if (f.stored != f.size) { error = "Tamanho inconsistente de arquivo no NUP"; return false; }
+                        if (f.stored != f.size) { error = tr("Tamanho inconsistente de arquivo no NUP", "Inconsistent file size in NUP", "Tamaño de archivo inconsistente en el NUP"); return false; }
                         uint64_t pos = 0;
                         while (pos < f.size) {
                             uint8_t* dst = nullptr;
                             size_t avail = 0;
                             if (!writer.writable_span(dst, avail)) {
-                                error = "Falha ao gravar romfs.bin (cartão cheio?)";
+                                error = tr("Falha ao gravar romfs.bin (cartão cheio?)", "Failed to write romfs.bin (SD card full?)", "Error al escribir romfs.bin (¿tarjeta llena?)");
                                 return false;
                             }
                             const size_t n = size_t(std::min<uint64_t>(avail, f.size - pos));
                             reader.read(f.at + pos, dst, n);
                             if (!writer.commit(n)) {
-                                error = "Falha ao gravar romfs.bin (cartão cheio?)";
+                                error = tr("Falha ao gravar romfs.bin (cartão cheio?)", "Failed to write romfs.bin (SD card full?)", "Error al escribir romfs.bin (¿tarjeta llena?)");
                                 return false;
                             }
                             pos += n;
@@ -2688,29 +2819,33 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                                 uint8_t* dst = nullptr;
                                 size_t avail = 0;
                                 if (!writer.writable_span(dst, avail)) {
-                                    error = "Falha ao gravar romfs.bin descomprimido (cartão cheio?)";
+                                    error = tr("Falha ao gravar romfs.bin descomprimido (cartão cheio?)",
+                                               "Failed to write decompressed romfs.bin (SD card full?)",
+                                               "Error al escribir romfs.bin descomprimido (¿tarjeta llena?)");
                                     return false;
                                 }
                                 ZSTD_outBuffer zout{dst, avail, 0};
                                 const size_t before = zin.pos;
                                 rc = ZSTD_decompressStream(zctx.get(), &zout, &zin);
                                 if (ZSTD_isError(rc)) {
-                                    error = std::string("Erro Zstd no NUP: ") + ZSTD_getErrorName(rc);
+                                    error = std::string(tr("Erro Zstd no NUP: ", "Zstd error in NUP: ", "Error Zstd en el NUP: ")) + ZSTD_getErrorName(rc);
                                     return false;
                                 }
                                 if (zout.pos > 0) {
                                     if (!writer.commit(zout.pos)) {
-                                        error = "Falha ao gravar romfs.bin descomprimido (cartão cheio?)";
+                                        error = tr("Falha ao gravar romfs.bin descomprimido (cartão cheio?)",
+                                                   "Failed to write decompressed romfs.bin (SD card full?)",
+                                                   "Error al escribir romfs.bin descomprimido (¿tarjeta llena?)");
                                         return false;
                                     }
                                     produced += zout.pos;
                                     done_bytes += zout.pos;
                                     report_progress(romfs_label);
                                 }
-                                if (!zout.pos && before == zin.pos) { error = "Fluxo Zstd truncado no NUP"; return false; }
+                                if (!zout.pos && before == zin.pos) { error = tr("Fluxo Zstd truncado no NUP", "Truncated Zstd stream in NUP", "Flujo Zstd truncado en el NUP"); return false; }
                             }
                         }
-                        if (rc != 0 || produced != f.size) { error = "Arquivo Zstd incompleto no NUP"; return false; }
+                        if (rc != 0 || produced != f.size) { error = tr("Arquivo Zstd incompleto no NUP", "Incomplete Zstd file in NUP", "Archivo Zstd incompleto en el NUP"); return false; }
                         return true;
                     }
                     if (f.codec == 2) {
@@ -2718,7 +2853,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                         reader.read(f.at, hdr, sizeof hdr);
                         uint32_t shift = 0, num_blocks = 0;
                         if (nx2_lz4b_parse_header(hdr, f.stored, f.size, &shift, &num_blocks) != 0) {
-                            error = "Cabeçalho LZ4B inválido no NUP";
+                            error = tr("Cabeçalho LZ4B inválido no NUP", "Invalid LZ4B header in NUP", "Cabecera LZ4B no válida en el NUP");
                             return false;
                         }
                         const uint64_t bsize = uint64_t{1} << shift;
@@ -2732,9 +2867,9 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                                 const uint64_t boff = rd64(raw_offs.data() + size_t(j) * 8u);
                                 const uint64_t bend = rd64(raw_offs.data() + size_t(j + 1u) * 8u);
                                 const uint64_t rlen = std::min<uint64_t>(bsize, f.size - got);
-                                if (boff < table_end || bend < boff || bend > f.stored) { error = "Tabela LZ4B inválida no NUP"; return false; }
+                                if (boff < table_end || bend < boff || bend > f.stored) { error = tr("Tabela LZ4B inválida no NUP", "Invalid LZ4B table in NUP", "Tabla LZ4B no válida en el NUP"); return false; }
                                 const uint64_t blen = bend - boff;
-                                if (blen == 0 || blen > rlen) { error = "Bloco LZ4B inválido no NUP"; return false; }
+                                if (blen == 0 || blen > rlen) { error = tr("Bloco LZ4B inválido no NUP", "Invalid LZ4B block in NUP", "Bloque LZ4B no válido en el NUP"); return false; }
                                 uint8_t* dst = nullptr;
                                 size_t avail = 0;
                                 const bool direct = writer.writable_span(dst, avail) && avail >= size_t(rlen);
@@ -2744,14 +2879,14 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                                 } else {
                                     reader.read(f.at + boff, in_buf.data(), size_t(blen));
                                     if (nx2_lz4_decompress_safe(in_buf.data(), size_t(blen), target, size_t(rlen)) != 0) {
-                                        error = "Bloco LZ4B corrompido no NUP";
+                                        error = tr("Bloco LZ4B corrompido no NUP", "Corrupted LZ4B block in NUP", "Bloque LZ4B dañado en el NUP");
                                         return false;
                                     }
                                 }
                                 if (direct) {
-                                    if (!writer.commit(size_t(rlen))) { error = "Falha ao gravar romfs.bin LZ4B (cartão cheio?)"; return false; }
+                                    if (!writer.commit(size_t(rlen))) { error = tr("Falha ao gravar romfs.bin LZ4B (cartão cheio?)", "Failed to write LZ4B romfs.bin (SD card full?)", "Error al escribir romfs.bin LZ4B (¿tarjeta llena?)"); return false; }
                                 } else {
-                                    if (!writer.write(lz_plain.data(), size_t(rlen))) { error = "Falha ao gravar romfs.bin LZ4B (cartão cheio?)"; return false; }
+                                    if (!writer.write(lz_plain.data(), size_t(rlen))) { error = tr("Falha ao gravar romfs.bin LZ4B (cartão cheio?)", "Failed to write LZ4B romfs.bin (SD card full?)", "Error al escribir romfs.bin LZ4B (¿tarjeta llena?)"); return false; }
                                 }
                                 got += rlen;
                                 done_bytes += rlen;
@@ -2760,7 +2895,7 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                         }
                         return got == f.size;
                     }
-                    error = "Codec não suportado no NUP";
+                    error = tr("Codec não suportado no NUP", "Unsupported codec in NUP", "Códec no compatible en el NUP");
                     return false;
                 };
 
@@ -2796,17 +2931,19 @@ bool extract_nup_for_layered(const Input& input, const std::filesystem::path& ou
                 throw;
             }
             if (!rf.close() || !ok) {
-                if (error.empty()) error = "Falha ao gravar romfs.bin (sem espaço no cartão?)";
+                if (error.empty()) error = tr("Falha ao gravar romfs.bin (sem espaço no cartão?)",
+                                              "Failed to write romfs.bin (out of space on SD card?)",
+                                              "Error al escribir romfs.bin (¿sin espacio en la tarjeta?)");
                 fs::remove_all(rpath, ec);
                 return false;
             }
         }
 
         if (!write_info_txt(stage / "info.txt", info)) {
-            error = "Não foi possível gravar info.txt";
+            error = tr("Não foi possível gravar info.txt", "Could not write info.txt", "No se pudo escribir info.txt");
             return false;
         }
-        if (progress) progress("Extração concluída", 1.0);
+        if (progress) progress(tr("Extração concluída", "Extraction complete", "Extracción completada"), 1.0);
         return true;
     } catch (const std::exception& e) {
         error = e.what();
@@ -2830,28 +2967,31 @@ bool read_extracted_sw1_info(const std::filesystem::path& game_dir, Sw1ExtractIn
     return true;
 }
 
-std::string format_sw1_donor_reqs(const Sw1ExtractInfo& info, bool english) {
-    std::string out = english ? "Requires: " : "Requer: ";
+std::string format_sw1_donor_reqs(const Sw1ExtractInfo& info, UiLang lang) {
+    auto t = [lang](const char* pt, const char* en, const char* es) {
+        return tr_for(lang, pt, en, es);
+    };
+    std::string out = t("Requer: ", "Requires: ", "Requiere: ");
     if (info.kind == 2) {
-        out += english ? "Switch 2 (Native)" : "Switch 2 (Nativo)";
+        out += t("Switch 2 (Nativo)", "Switch 2 (Native)", "Switch 2 (Nativo)");
     } else if (info.kind == 4) {
-        out += english ? "32-bit SW1" : "SW1 32-bit";
+        out += t("SW1 32-bit", "32-bit SW1", "SW1 32-bit");
     } else if (info.aspace == 1) {
-        out += english ? "64-bit Old (36-bit / 2017)" : "64-bit antigo (36-bit / 2017)";
+        out += t("64-bit antigo (36-bit / 2017)", "64-bit Old (36-bit / 2017)", "64-bit antiguo (36-bit / 2017)");
     } else {
         out += "64-bit";
     }
     if (info.sys_res_mb > 0) {
         out += " · SysRes " + std::to_string(info.sys_res_mb) + " MB" + (info.kind == 2 ? "" : " (SW1 2021+)");
     } else if (info.kind == 1 && info.aspace != 1) {
-        out += english ? " · SysRes 0 MB" : " · SysRes 0 MB (ex: Sword)";
+        out += t(" · SysRes 0 MB (ex: Sword)", " · SysRes 0 MB", " · SysRes 0 MB (ej: Sword)");
     }
     if (!info.special_svcs.empty()) {
-        out += english ? (" · Special: " + info.special_svcs) : (" · Especial: " + info.special_svcs);
+        out += std::string(t(" · Especial: ", " · Special: ", " · Especial: ")) + info.special_svcs;
     }
     if (info.save_size > 0) {
         const unsigned mb = static_cast<unsigned>((info.save_size + (1u << 20) - 1) >> 20);
-        out += " · Save " + std::to_string(mb) + " MB";
+        out += std::string(t(" · Save ", " · Save ", " · Guardado ")) + std::to_string(mb) + " MB";
     }
     return out;
 }

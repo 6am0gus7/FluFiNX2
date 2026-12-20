@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "library.h"
+#include "nx2link/i18n.hpp"
 #include "nx2link/profile.hpp"
 #include "ui_views.h"
 #include <map>
@@ -22,11 +23,13 @@ public:
     void open_donors(std::vector<DonorEntry> list);
     void finish_auto_check(bool failed,bool canceled=false);
     bool startup_updates_enabled()const{return automatic_updates;}
-    bool is_english()const{return english;}
+    bool is_english()const{return lang==nx2link::UiLang::En;}
+    bool is_spanish()const{return lang==nx2link::UiLang::Es;}
+    nx2link::UiLang language()const{return lang;}
     bool beta_channel()const{return beta_updates;}
     bool allow_exploit_manual()const{return allow_exploit_donors;}
     std::string game_language_code()const;
-    const char* tr(const char* pt,const char* en)const{return english?en:pt;}
+    const char* tr(const char* pt,const char* en,const char* es)const{return nx2link::tr_for(lang,pt,en,es);}
     bool begin_startup_check(Action requested,bool operation_active);
     bool in_library()const{return screen==Screen::Library;}
     void finish_job(std::string title,std::string detail);
@@ -58,8 +61,8 @@ private:
     std::string donor_reqs;
     std::uint64_t selected_donor{};
     nx2link::MemoryProfile memory{};std::string update_version;uint64_t update_size{};
-    bool working{},cancel{},automatic_updates{true},startup_check_pending{true},english{},beta_updates{},opt_sd_saves{true},opt_standin{true},opt_debug_log{},allow_exploit_donors{};unsigned opt_gpu_mb{};float progress{-1};
-    std::string update_notice;
+    bool working{},cancel{},automatic_updates{true},startup_check_pending{true},beta_updates{},opt_sd_saves{true},opt_standin{true},opt_debug_log{},allow_exploit_donors{},update_check_failed{};unsigned opt_gpu_mb{};float progress{-1};
+    nx2link::UiLang lang{nx2link::UiLang::Pt};
     std::size_t message_scroll{};unsigned frames{};
 };
 }

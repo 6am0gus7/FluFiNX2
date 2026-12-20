@@ -382,6 +382,18 @@ int main(int argc, char** argv) {
         write_bytes(root / "dlc-x.nsp", mismatched.data(), mismatched.size());
         assert(read_aoc_identity(Input(root / "dlc-x.nsp"), keys, app, id, aerr) && id.version == 0);
         assert(!read_aoc_identity(Input(aoc_path), keys, 0x0100999999990000ull, id, aerr) && aerr == "Este DLC é de outro jogo");
+        set_ui_lang(UiLang::En);
+        assert(!read_aoc_identity(Input(aoc_path), keys, 0x0100999999990000ull, id, aerr) && aerr == "This DLC belongs to another game");
+        set_ui_lang(UiLang::Es);
+        assert(!read_aoc_identity(Input(aoc_path), keys, 0x0100999999990000ull, id, aerr) && aerr == "Este DLC pertenece a otro juego");
+        Sw1ExtractInfo req_info;
+        req_info.kind = 1;
+        req_info.sys_res_mb = 64;
+        req_info.save_size = 16u << 20;
+        assert(format_sw1_donor_reqs(req_info, UiLang::En).find("Requires:") == 0);
+        assert(format_sw1_donor_reqs(req_info, UiLang::Es).find("Requiere:") == 0);
+        assert(format_sw1_donor_reqs(req_info, UiLang::Es).find("Guardado 16 MB") != std::string::npos);
+        set_ui_lang(UiLang::Pt);
         {  // a DLC whose RomFS level is compressed (the NCA compression layer): stored, LZ4 and zero blocks, the table at its end
             std::vector<uint8_t> level(0x200, 0);
             for (int i = 0; i < 0x40; ++i) level[i] = uint8_t(0xA0 + i);  // block 0, stored: 0x40 bytes

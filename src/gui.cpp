@@ -31,7 +31,7 @@ void save_memory(const Flow::Game& game,const nx2link::MemoryProfile& memory){
     auto path=game.Folder()+"/game.cfg";auto cfg=game_settings(game);cfg["memory"]=memory.game_mb?std::to_string(memory.game_mb):"";cfg["room"]=memory.loader_mb?std::to_string(memory.loader_mb):"";
     auto expected=cfg;for(auto it=expected.begin();it!=expected.end();)if(it->second.empty())it=expected.erase(it);else ++it;
     auto stage=path+".profile-part";
-    if(!Flow::WriteSettings(stage,cfg)||Flow::ReadSettings(stage)!=expected)throw std::runtime_error("Não foi possível conferir o perfil gravado");
+    if(!Flow::WriteSettings(stage,cfg)||Flow::ReadSettings(stage)!=expected)throw std::runtime_error(nx2link::tr("Não foi possível conferir o perfil gravado","Could not verify saved profile","No se pudo verificar el perfil guardado"));
     auto file=std::filesystem::u8path(Flow::OnCard(path)),temporary=std::filesystem::u8path(Flow::OnCard(stage));auto backup=file;backup+=".profile-backup";
     bool existed=std::filesystem::exists(file);if(existed){std::filesystem::remove(backup);std::filesystem::rename(file,backup);}
     try{std::filesystem::rename(temporary,file);}catch(...){if(existed)std::filesystem::rename(backup,file);throw;}
@@ -96,24 +96,24 @@ int package_role(const std::string& card_path,const std::string& game_id){
     }catch(const std::exception&){return 0;}
 }
 std::string basename_of(const std::string& p){auto n=p.find_last_of('/');return n==std::string::npos?p:p.substr(n+1);}
-struct GameLangOption { const char* code; const char* pt; const char* en; };
+struct GameLangOption { const char* code; const char* pt; const char* en; const char* es; };
 constexpr GameLangOption kGameLangs[]={
-    {"","Sistema (padrão)","System (default)"},
-    {"pt-BR","Português (BR)","Portuguese (BR)"},
-    {"es-419","Español (LatAm)","Spanish (LatAm)"},
-    {"es","Español (ES)","Spanish (ES)"},
-    {"en-US","English (US)","English (US)"},
-    {"en-GB","English (UK)","English (UK)"},
-    {"fr","Français (FR)","French (FR)"},
-    {"fr-CA","Français (CA)","French (CA)"},
-    {"de","Deutsch","German"},
-    {"it","Italiano","Italian"},
-    {"nl","Nederlands","Dutch"},
-    {"ru","Russian (ru)","Russian (ru)"},
-    {"ja","Japanese (ja)","Japanese (ja)"},
-    {"ko","Korean (ko)","Korean (ko)"},
-    {"zh-Hans","Chinese Simp.","Chinese Simp."},
-    {"zh-Hant","Chinese Trad.","Chinese Trad."}
+    {"","Sistema (padrão)","System (default)","Sistema (predet.)"},
+    {"pt-BR","Português (BR)","Portuguese (BR)","Portugués (BR)"},
+    {"es-419","Español (LatAm)","Spanish (LatAm)","Español (LatAm)"},
+    {"es","Español (ES)","Spanish (ES)","Español (ES)"},
+    {"en-US","English (US)","English (US)","Inglés (US)"},
+    {"en-GB","English (UK)","English (UK)","Inglés (UK)"},
+    {"fr","Français (FR)","French (FR)","Francés (FR)"},
+    {"fr-CA","Français (CA)","French (CA)","Francés (CA)"},
+    {"de","Deutsch","German","Alemán"},
+    {"it","Italiano","Italian","Italiano"},
+    {"nl","Nederlands","Dutch","Neerlandés"},
+    {"ru","Russo (ru)","Russian (ru)","Ruso (ru)"},
+    {"ja","Japonês (ja)","Japanese (ja)","Japonés (ja)"},
+    {"ko","Coreano (ko)","Korean (ko)","Coreano (ko)"},
+    {"zh-Hans","Chinês Simp.","Chinese Simp.","Chino Simp."},
+    {"zh-Hant","Chinês Trad.","Chinese Trad.","Chino Trad."}
 };
 constexpr int kGameLangCount=int(sizeof(kGameLangs)/sizeof(kGameLangs[0]));
 int find_game_lang(const std::string& code){
@@ -121,7 +121,7 @@ int find_game_lang(const std::string& code){
     return 0;
 }
 bool remove_tree_safe(const std::filesystem::path& p,std::string& err,int depth=0){
-    if(depth>32){err="Directory too deep";return false;}
+    if(depth>32){err=nx2link::tr("Pasta muito profunda","Directory too deep","Carpeta demasiado profunda");return false;}
     std::error_code ec;
     if(!std::filesystem::exists(p,ec))return true;
     if(std::filesystem::is_directory(p,ec)){
@@ -171,7 +171,7 @@ void Menu::scan(){
 std::string Menu::game_language_code()const{
     return (game_lang>=0&&game_lang<kGameLangCount)?std::string(kGameLangs[game_lang].code):std::string{};
 }
-void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";allow_exploit_donors=cfg["allow_exploit_donors"]=="1";library_filter=cfg["library_filter"]=="folder"?1:cfg["library_filter"]=="extracted"?2:0;game_lang=find_game_lang(cfg["game_language"]);if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
+void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;lang=nx2link::parse_ui_lang(cfg["language"]);nx2link::set_ui_lang(lang);beta_updates=cfg["update_channel"]=="beta";allow_exploit_donors=cfg["allow_exploit_donors"]=="1";library_filter=cfg["library_filter"]=="folder"?1:cfg["library_filter"]=="extracted"?2:0;game_lang=find_game_lang(cfg["game_language"]);if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
 void Menu::folders(){dirs=Flow::ListFolders(picker);dirs.erase(std::remove_if(dirs.begin(),dirs.end(),[](const std::string& s){auto tail=s.size()>=4?s.substr(s.size()-4):"";std::transform(tail.begin(),tail.end(),tail.begin(),[](unsigned char c){return std::tolower(c);});return tail==".nup"||tail==".nsp"||tail==".nsz"||tail==".xci";}),dirs.end());folder_cursor=0;}
 std::vector<std::string> Menu::message_lines(){
     std::vector<std::string> lines;std::istringstream input(detail);std::string paragraph;
@@ -187,11 +187,11 @@ Request Menu::request(Action action){
     const bool dlc_off=games[selected].format!="nup"&&dlc_is_off(games[selected]);
     if(action==Action::LaunchSw1||action==Action::ListDonors){return {action,games[selected].path,games[selected].id,games[selected].title,{},upd,dlcs,dlc_off};}
     try{auto cfg=game_settings(games[selected]);return {action,games[selected].path,games[selected].id,games[selected].title,{nx2link::parse_memory(cfg["memory"],true),nx2link::parse_memory(cfg["room"],false)},upd,dlcs,dlc_off};}
-    catch(const std::exception& e){report(tr("Perfil de memória inválido","Invalid memory profile"),std::string(e.what())+tr(". Abra Memória por jogo para restaurar o automático.",". Open Per-game memory to restore Automatic."));return {};}
+    catch(const std::exception& e){report(tr("Perfil de memória inválido","Invalid memory profile","Perfil de memoria no válido"),std::string(e.what())+tr(". Abra Memória por jogo para restaurar o automático.",". Open Per-game memory to restore Automatic.",". Abre Memoria por juego para restaurar el modo automático."));return {};}
 }
 void Menu::load_update_entries(){
     upd_entries.clear();
-    upd_entries.push_back(std::string("[OFF] ")+tr("Desativar update (usar apenas jogo base)","Disable update (base game only)"));
+    upd_entries.push_back(std::string("[OFF] ")+tr("Desativar update (usar apenas jogo base)","Disable update (base game only)","Desactivar actualización (solo juego base)"));
     std::vector<std::string> files;
     auto subs=Flow::ListFolders(upd_picker,&files);
     for(const auto& d:subs){
@@ -211,13 +211,13 @@ void Menu::open_update_picker(){
     screen=Screen::UpdatePicker;
 }
 void Menu::open_memory(){
-    if(games[selected].id.empty()){report(tr("Título não identificado","Unidentified title"),tr("Verifique o NUP antes de configurar o perfil.","Inspect the NUP before configuring its profile."));return;}
+    if(games[selected].id.empty()){report(tr("Título não identificado","Unidentified title","Título no identificado"),tr("Verifique o NUP antes de configurar o perfil.","Inspect the NUP before configuring its profile.","Comprueba el NUP antes de configurar su perfil."));return;}
     try{auto cfg=game_settings(games[selected]);
         try{memory={nx2link::parse_memory(cfg["memory"],true),nx2link::parse_memory(cfg["room"],false)};}catch(...){memory={};}
         memory_cursor=0;screen=Screen::Memory;
-    }catch(const std::exception& e){report(tr("Não foi possível abrir o perfil","Could not open profile"),e.what());}
+    }catch(const std::exception& e){report(tr("Não foi possível abrir o perfil","Could not open profile","No se pudo abrir el perfil"),e.what());}
 }
-void Menu::offer_update(const std::string& version,uint64_t size){working=false;update_version=version;update_size=size;screen=Screen::Update;}
+void Menu::offer_update(const std::string& version,uint64_t size){working=false;update_check_failed=false;update_version=version;update_size=size;screen=Screen::Update;}
 void Menu::offer_restart(){working=false;screen=Screen::Restart;}
 void Menu::load_game_mods(const Flow::Game& g){
     mod_entries.clear();
@@ -294,23 +294,30 @@ void Menu::show_mods_help(const Flow::Game& g){
     const std::string base_rel=g.Folder()+"/mods";
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::u8path(Flow::OnCard(base_rel)),ec);
-    std::string msg=tr("Pasta de mods pronta!\n\nJogo: ","Mods folder ready!\n\nGame: ");
+    std::string msg=tr("Pasta de mods pronta!\n\nJogo: ","Mods folder ready!\n\nGame: ","¡Carpeta de mods lista!\n\nJuego: ");
     msg+=g.title+" ("+g.id+")\n";
-    msg+=tr("Pasta: SD:","Folder: SD:")+base_rel+"/\n\n";
-    msg+=english
+    msg+=tr("Pasta: SD:","Folder: SD:","Carpeta: SD:")+base_rel+"/\n\n";
+    msg+=lang==nx2link::UiLang::En
         ?("How to add mods (works the same for Switch 1 & Switch 2):\n"
           "1. Copy each mod's own folder (with romfs/ and/or exefs/*.ips) directly into:\n"
           "   SD:"+base_rel+"/\n"
           "   Example: SD:"+base_rel+"/GerudoJoueuse/romfs/...\n"
           "2. Reopen Y -> Game options -> Mods to see every mod in a checklist.\n"
           "3. Press A to enable or disable each mod individually without deleting files.")
+        :lang==nx2link::UiLang::Es
+        ?("Cómo añadir mods (funciona igual en Switch 1 y Switch 2):\n"
+          "1. Copia la carpeta de cada mod (con romfs/ y/o exefs/*.ips) directamente dentro de:\n"
+          "   SD:"+base_rel+"/\n"
+          "   Ejemplo: SD:"+base_rel+"/MiMod/romfs/...\n"
+          "2. Vuelve a Y -> Opciones del juego -> Mods para ver todos los mods en lista.\n"
+          "3. Pulsa A para activar o desactivar cada mod individualmente sin borrar archivos.")
         :("Como adicionar mods (funciona igual no Switch 1 e Switch 2):\n"
           "1. Copie a pasta mãe de cada mod (com romfs/ e/ou exefs/*.ips) diretamente para dentro de:\n"
           "   SD:"+base_rel+"/\n"
           "   Exemplo: SD:"+base_rel+"/GerudoJoueuse/romfs/...\n"
           "2. Volte em Y -> Opções do jogo -> Mods para ver todos os mods em lista.\n"
           "3. Aperte A para ativar ou desativar cada mod individualmente sem apagar os arquivos.");
-    report(tr("Mods do jogo","Game mods"),msg);
+    report(tr("Mods do jogo","Game mods","Mods del juego"),msg);
 }
 void Menu::open_donors(std::vector<DonorEntry> list){
     working=false;donors=std::move(list);donor_cursor=0;selected_donor=0;donor_reqs.clear();
@@ -322,10 +329,11 @@ void Menu::open_donors(std::vector<DonorEntry> list){
         }
         nx2link::Sw1ExtractInfo ex;
         if(nx2link::read_extracted_sw1_info(std::filesystem::u8path(Flow::OnCard(games[selected].Folder()+"/game")),ex)){
-            donor_reqs=nx2link::format_sw1_donor_reqs(ex,english);
+            donor_reqs=nx2link::format_sw1_donor_reqs(ex,lang);
         }else{
             donor_reqs=tr("Extraia o jogo uma vez para ver os requisitos de doador (SysRes / serviços).",
-                          "Extract the game once to inspect donor requirements (SysRes / services).");
+                          "Extract the game once to inspect donor requirements (SysRes / services).",
+                          "Extrae el juego una vez para ver los requisitos de donante (SysRes / servicios).");
         }
     }
     screen=Screen::Donor;
@@ -335,7 +343,7 @@ bool Menu::begin_startup_check(Action requested,bool operation_active){
     if(!startup_check_pending||operation_active||!in_library()||requested!=Action::None)return false;
     startup_check_pending=false;return true;
 }
-void Menu::finish_auto_check(bool failed,bool canceled){working=false;cancel=false;screen=Screen::Library;update_notice=failed&&!canceled?tr("Não foi possível verificar atualizações. R permite tentar novamente.","Could not check for updates. Press R to try again."):"";}
+void Menu::finish_auto_check(bool failed,bool canceled){working=false;cancel=false;screen=Screen::Library;update_check_failed=failed&&!canceled;}
 Request Menu::update(Keys k){
     if(working){if(k.b)cancel=true;return {};}
     if(screen==Screen::Settings){
@@ -347,36 +355,39 @@ Request Menu::update(Keys k){
             if(settings_cursor==0){
                 cfg["check_updates"]=automatic_updates?"0":"1";
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg))automatic_updates=!automatic_updates;
-                else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
+                else report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),tr("A preferência anterior foi mantida.","The previous preference was kept.","Se mantuvo la preferencia anterior."));
             }else if(settings_cursor==1){
-                cfg["language"]=english?"pt":"en";
-                if(Flow::WriteSettings(Flow::kMenuCfg,cfg))english=!english;
-                else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
+                const int next=(static_cast<int>(lang)+(k.left?2:1))%3;
+                const auto next_lang=static_cast<nx2link::UiLang>(next);
+                cfg["language"]=nx2link::ui_lang_code(next_lang);
+                if(Flow::WriteSettings(Flow::kMenuCfg,cfg)){lang=next_lang;nx2link::set_ui_lang(lang);}
+                else report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),tr("A preferência anterior foi mantida.","The previous preference was kept.","Se mantuvo la preferencia anterior."));
             }else if(settings_cursor==2){
                 cfg["update_channel"]=beta_updates?"stable":"beta";
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg))beta_updates=!beta_updates;
-                else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
+                else report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),tr("A preferência anterior foi mantida.","The previous preference was kept.","Se mantuvo la preferencia anterior."));
             }else if(settings_cursor==3){
                 const int next=(library_filter+(k.left?2:1))%3;
                 cfg["library_filter"]=next==1?"folder":next==2?"extracted":"all";
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg)){library_filter=next;scan();}
-                else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
+                else report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),tr("A preferência anterior foi mantida.","The previous preference was kept.","Se mantuvo la preferencia anterior."));
             }else if(settings_cursor==4){
                 const int next=(game_lang+(k.left?kGameLangCount-1:1))%kGameLangCount;
                 cfg["game_language"]=kGameLangs[next].code;
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg))game_lang=next;
-                else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
+                else report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),tr("A preferência anterior foi mantida.","The previous preference was kept.","Se mantuvo la preferencia anterior."));
             }else{
                 const bool next=!allow_exploit_donors;
                 cfg["allow_exploit_donors"]=next?"1":"0";
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg)){
                     allow_exploit_donors=next;
                     if(next){
-                        report(tr("Atenção — risco ao desbloqueio","Warning — exploit risk"),
+                        report(tr("Atenção — risco ao desbloqueio","Warning — exploit risk","Aviso — riesgo para el exploit"),
                                tr("Jogos de exploit (Civilization VII, SmileBASIC 4 e Seedsow Lullaby) agora aparecem na escolha MANUAL de doador (Y → Doador) com a marca [EXPLOIT!].\n\nEles NUNCA são escolhidos no modo automático.\n\nUse APENAS um título que você NÃO usa para ativar o desbloqueio — usar o jogo do seu exploit como doador pode afetar ou sobrescrever o save do desbloqueio!",
-                                  "Exploit titles (Civilization VII, SmileBASIC 4, and Seedsow Lullaby) now appear in MANUAL donor selection (Y → Donor) marked [EXPLOIT!].\n\nThey are NEVER chosen in automatic mode.\n\nOnly pick a title you do NOT use to trigger your exploit — using your active exploit title as a donor may affect or overwrite its exploit save!"));
+                                  "Exploit titles (Civilization VII, SmileBASIC 4, and Seedsow Lullaby) now appear in MANUAL donor selection (Y → Donor) marked [EXPLOIT!].\n\nThey are NEVER chosen in automatic mode.\n\nOnly pick a title you do NOT use to trigger your exploit — using your active exploit title as a donor may affect or overwrite its exploit save!",
+                                  "Los títulos de exploit (Civilization VII, SmileBASIC 4 y Seedsow Lullaby) ahora aparecen en la selección MANUAL de donante (Y → Donante) con la marca [EXPLOIT!].\n\nNUNCA se eligen en modo automático.\n\nElige SOLO un título que NO uses para activar tu exploit; usar el juego de tu exploit como donante puede afectar o sobrescribir su partida guardada."));
                     }
-                }else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
+                }else report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),tr("A preferência anterior foi mantida.","The previous preference was kept.","Se mantuvo la preferencia anterior."));
             }
         }
         return {};
@@ -396,8 +407,8 @@ Request Menu::update(Keys k){
             try{
                 auto cfg=game_settings(games[selected]);cfg["update_path"]="";cfg["dlc_paths"]="";
                 Flow::WriteSettings(games[selected].Folder()+"/game.cfg",cfg);
-                report(tr("Update restaurado","Update reset"),tr("Seleção manual de update e DLC removida (voltou para detecção automática). DLC já extraído continua no cartão até re-extrair.","Manual update and DLC selection cleared (back to automatic detection). DLC already extracted stays on the card until re-extracted."));
-            }catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save"),e.what());}
+                report(tr("Update restaurado","Update reset","Actualización restaurada"),tr("Seleção manual de update e DLC removida (voltou para detecção automática). DLC já extraído continua no cartão até re-extrair.","Manual update and DLC selection cleared (back to automatic detection). DLC already extracted stays on the card until re-extracted.","Selección manual de actualización y DLC borrada (vuelve a detección automática). El DLC ya extraído sigue en la tarjeta hasta reextraer."));
+            }catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),e.what());}
             return {};
         }
         if(k.b){if(upd_picker=="/"||upd_picker==folder)screen=Screen::Options;else{upd_picker=parent(upd_picker);load_update_entries();}return {};}
@@ -406,9 +417,9 @@ Request Menu::update(Keys k){
             if(item.rfind("[OFF] ",0)==0){
                 try{
                     auto cfg=game_settings(games[selected]);cfg["update_path"]="off";
-                    if(!Flow::WriteSettings(games[selected].Folder()+"/game.cfg",cfg))throw std::runtime_error(tr("Não foi possível gravar game.cfg","Could not write game.cfg"));
-                    report(tr("Update desativado","Update disabled"),tr("Este jogo será extraído sem update (apenas jogo base). Use X aqui para voltar ao automático.","This game will extract without updates (base game only). Press X here to restore automatic."));
-                }catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save"),e.what());}
+                    if(!Flow::WriteSettings(games[selected].Folder()+"/game.cfg",cfg))throw std::runtime_error(tr("Não foi possível gravar game.cfg","Could not write game.cfg","No se pudo escribir game.cfg"));
+                    report(tr("Update desativado","Update disabled","Actualización desactivada"),tr("Este jogo será extraído sem update (apenas jogo base). Use X aqui para voltar ao automático.","This game will extract without updates (base game only). Press X here to restore automatic.","Este juego se extraerá sin actualizaciones (solo juego base). Pulsa X aquí para volver a automático."));
+                }catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),e.what());}
                 return {};
             }
             const bool is_dir=item.rfind("[DIR] ",0)==0;
@@ -419,7 +430,7 @@ Request Menu::update(Keys k){
                 try{
                     auto cfg=game_settings(games[selected]);
                     const int role=package_role(full,games[selected].id);
-                    if(role==3){report(tr("DLC de outro jogo","Another game's DLC"),name+tr("\nEste DLC não é deste jogo.","\nThis DLC belongs to another game."));return {};}
+                    if(role==3){report(tr("DLC de outro jogo","Another game's DLC","DLC de otro juego"),name+tr("\nEste DLC não é deste jogo.","\nThis DLC belongs to another game.","\nEste DLC pertenece a otro juego."));return {};}
                     if(role==2){
                         auto list=picked_dlcs(games[selected]);
                         if(std::find(list.begin(),list.end(),full)==list.end())list.push_back(full);
@@ -427,10 +438,10 @@ Request Menu::update(Keys k){
                         cfg["dlc_paths"]=joined;
                         if(cfg["update_path"]==full)cfg["update_path"]="";
                     }else cfg["update_path"]=full;
-                    if(!Flow::WriteSettings(games[selected].Folder()+"/game.cfg",cfg))throw std::runtime_error(tr("Não foi possível gravar game.cfg","Could not write game.cfg"));
-                    if(role==2)report(tr("DLC adicionado","DLC added"),name+tr("\nÉ extraído para o cartão (pasta aoc do jogo) ao iniciar ou em Y → Re-extrair; nada é instalado no console.","\nIt is extracted to the card (the game's aoc folder) when you launch or with Y → Re-extract; nothing is installed on the console."));
-                    else report(tr("Update selecionado","Update selected"),name+tr("\nUse Y → Aplicar update / Re-extrair para instalar.","\nUse Y → Apply update / Re-extract to install."));
-                }catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save"),e.what());}
+                    if(!Flow::WriteSettings(games[selected].Folder()+"/game.cfg",cfg))throw std::runtime_error(tr("Não foi possível gravar game.cfg","Could not write game.cfg","No se pudo escribir game.cfg"));
+                    if(role==2)report(tr("DLC adicionado","DLC added","DLC añadido"),name+tr("\nÉ extraído para o cartão (pasta aoc do jogo) ao iniciar ou em Y → Re-extrair; nada é instalado no console.","\nIt is extracted to the card (the game's aoc folder) when you launch or with Y → Re-extract; nothing is installed on the console.","\nSe extrae a la tarjeta (carpeta aoc del juego) al iniciar o con Y → Reextraer; no se instala nada en la consola."));
+                    else report(tr("Update selecionado","Update selected","Actualización seleccionada"),name+tr("\nUse Y → Aplicar update / Re-extrair para instalar.","\nUse Y → Apply update / Re-extract to install.","\nUsa Y → Aplicar actualización / Reextraer para instalar."));
+                }catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),e.what());}
             }
         }
         return {};
@@ -458,18 +469,22 @@ Request Menu::update(Keys k){
                     if(!remove_tree_safe(std::filesystem::u8path(Flow::OnCard(g.Folder()+"/game")),derr))throw std::runtime_error(derr);
                 }
                 scan();
-                if(mode==0)report(tr("Arquivo original excluído","Original file deleted"),
+                if(mode==0)report(tr("Arquivo original excluído","Original file deleted","Archivo original eliminado"),
                                   tr("Espaço liberado no cartão SD. A preparação extraída e os saves foram preservados.",
-                                     "SD card space freed. The extracted game and saves were preserved."));
-                else if(mode==1)report(tr("Preparação excluída","Preparation deleted"),
+                                     "SD card space freed. The extracted game and saves were preserved.",
+                                     "Espacio liberado en la tarjeta SD. El juego extraído y las partidas guardadas se conservaron."));
+                else if(mode==1)report(tr("Preparação excluída","Preparation deleted","Preparación eliminada"),
                                        has_orig?tr("Dados extraídos removidos. O arquivo original e os saves foram preservados.",
-                                                   "Extracted data removed. The original file and saves were preserved.")
+                                                   "Extracted data removed. The original file and saves were preserved.",
+                                                   "Datos extraídos eliminados. El archivo original y las partidas guardadas se conservaron.")
                                                :tr("Jogo removido da biblioteca. Os saves em lfs-save foram preservados.",
-                                                   "Game removed from library. Saves in lfs-save were preserved."));
-                else report(tr("Arquivos excluídos","Files deleted"),
+                                                   "Game removed from library. Saves in lfs-save were preserved.",
+                                                   "Juego eliminado de la biblioteca. Las partidas en lfs-save se conservaron."));
+                else report(tr("Arquivos excluídos","Files deleted","Archivos eliminados"),
                             tr("Jogo removido da biblioteca para liberar espaço no SD. Os saves foram preservados.",
-                               "Game removed from library to free SD space. Saves were preserved."));
-            }catch(const std::exception& e){report(tr("Não foi possível excluir","Could not delete"),e.what());}
+                               "Game removed from library to free SD space. Saves were preserved.",
+                               "Juego eliminado de la biblioteca para liberar espacio en la SD. Las partidas se conservaron."));
+            }catch(const std::exception& e){report(tr("Não foi possível excluir","Could not delete","No se pudo eliminar"),e.what());}
         }
         return {};
     }
@@ -487,9 +502,9 @@ Request Menu::update(Keys k){
                     cfg["donor_mode"]="chosen";cfg["donor_id"]=hex;
                 }
                 const auto path=games[selected].Folder()+"/game.cfg";
-                if(!Flow::WriteSettings(path,cfg))throw std::runtime_error(tr("Não foi possível gravar game.cfg","Could not write game.cfg"));
-                report(tr("Doador salvo","Donor saved"),donor_cursor==0?tr("Modo automático restaurado para este jogo.","Automatic donor restored for this game."):(std::string(tr("Doador definido: ","Donor set: "))+donors[donor_cursor-1].name));
-            }catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save"),e.what());}
+                if(!Flow::WriteSettings(path,cfg))throw std::runtime_error(tr("Não foi possível gravar game.cfg","Could not write game.cfg","No se pudo escribir game.cfg"));
+                report(tr("Doador salvo","Donor saved","Donante guardado"),donor_cursor==0?tr("Modo automático restaurado para este jogo.","Automatic donor restored for this game.","Modo automático restaurado para este juego."):(std::string(tr("Doador definido: ","Donor set: ","Donante seleccionado: "))+donors[donor_cursor-1].name));
+            }catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),e.what());}
         }
         return {};
     }
@@ -498,7 +513,7 @@ Request Menu::update(Keys k){
         if(k.up||k.down)memory_cursor=1-memory_cursor;
         if(k.left||k.right){auto& v=memory_cursor==0?memory.game_mb:memory.loader_mb;v=nx2link::step_memory(v,k.right?1:-1,memory_cursor==0);}
         if(k.x)memory={};
-        if(k.a){try{save_memory(games[selected],memory);report(tr("Perfil salvo","Profile saved"),tr("As reservas serão usadas ao abrir este jogo. O cache existente será mantido.","These reservations will be used when launching this game. Existing cache is preserved."));}catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save"),std::string(e.what())+tr(". O perfil anterior foi preservado.",". The previous profile was preserved."));}}
+        if(k.a){try{save_memory(games[selected],memory);report(tr("Perfil salvo","Profile saved","Perfil guardado"),tr("As reservas serão usadas ao abrir este jogo. O cache existente será mantido.","These reservations will be used when launching this game. Existing cache is preserved.","Estas reservas se usarán al abrir este juego. Se conservará la caché existente."));}catch(const std::exception& e){report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),std::string(e.what())+tr(". O perfil anterior foi preservado.",". The previous profile was preserved.",". Se conservó el perfil anterior."));}}
         return {};
     }
     if(screen==Screen::Picker){
@@ -530,7 +545,7 @@ Request Menu::update(Keys k){
             auto& g=games[selected];
             auto handle_mods=[&]()->Request{
                 if(g.id.empty()){
-                    report(tr("Mods","Mods"),tr("Abra ou prepare este jogo uma vez para identificar o Title ID e criar a pasta de mods.","Open or prepare this game once to identify its Title ID and create the mods folder."));
+                    report(tr("Mods","Mods","Mods"),tr("Abra ou prepare este jogo uma vez para identificar o Title ID e criar a pasta de mods.","Open or prepare this game once to identify its Title ID and create the mods folder.","Abre o prepara este juego una vez para identificar su Title ID y crear la carpeta de mods."));
                     return {};
                 }
                 load_game_mods(g);
@@ -612,13 +627,19 @@ Request Menu::update(Keys k){
                     const unsigned long gm=cfg["gpu_mb"].empty()?0ul:std::strtoul(cfg["gpu_mb"].c_str(),nullptr,10);
                     opt_gpu_mb=(gm>=32&&gm<=512)?static_cast<unsigned>(gm):0u;
                     cursor=0;
-                    report(tr("Modo alterado para LayeredFS","Switched to LayeredFS mode"),
-                           english
+                    report(tr("Modo alterado para LayeredFS","Switched to LayeredFS mode","Modo cambiado a LayeredFS"),
+                           lang==nx2link::UiLang::En
                            ?("When to use: for .nup titles (e.g. Switch 2 Editions) that crash in the direct loader because they use Switch 1 graphics (nvdrv).\n\n"
                              "What happens on launch:\n"
                              "- N Launcher extracts exefs/ and romfs.bin to SD:/switch/n-launcher/"+g.id+"/game/ (requires extra free SD space equal to the game's size).\n"
                              "- The game launches via LayeredFS over a Switch 1 donor title (configurable in Y -> Options -> Donor).\n"
                              "- You can switch back anytime in Y -> Options -> Mode, and reclaim SD space via Delete files / preparation.")
+                           :lang==nx2link::UiLang::Es
+                           ?("Cuándo usarlo: para títulos .nup (ej.: Switch 2 Editions) que se cierran en el cargador directo porque usan gráficos de Switch 1 (nvdrv).\n\n"
+                             "Qué ocurre al iniciar:\n"
+                             "- N Launcher extrae exefs/ y romfs.bin a SD:/switch/n-launcher/"+g.id+"/game/ (requiere espacio libre extra en la SD igual al tamaño del juego).\n"
+                             "- El juego se inicia mediante LayeredFS sobre un título donante de Switch 1 (configurable en Y -> Opciones -> Donante).\n"
+                             "- Puedes volver al cargador directo cuando quieras en Y -> Opciones -> Modo y recuperar espacio en Eliminar archivos / preparación.")
                            :("Quando usar: para jogos .nup (ex.: Switch 2 Editions) que fecham no loader direto por usarem gráficos de Switch 1 (nvdrv).\n\n"
                              "O que acontece ao iniciar:\n"
                              "- O N Launcher extrai exefs/ e romfs.bin para SD:/switch/n-launcher/"+g.id+"/game/ (usa espaço extra no cartão SD equivalente ao tamanho do jogo).\n"
@@ -629,7 +650,7 @@ Request Menu::update(Keys k){
             }
             if(cursor==8){
                 if(g.id.empty()){
-                    report(tr("Log detalhado (debug)","Detailed debug log"),tr("Abra ou prepare este jogo uma vez para identificar o Title ID primeiro.","Open or prepare this game once to identify its Title ID first."));
+                    report(tr("Log detalhado (debug)","Detailed debug log","Registro detallado (debug)"),tr("Abra ou prepare este jogo uma vez para identificar o Title ID primeiro.","Open or prepare this game once to identify its Title ID first.","Abre o prepara este juego una vez para identificar su Title ID primero."));
                     return {};
                 }
                 const auto dp=std::filesystem::u8path(Flow::OnCard(g.Folder()+"/debug"));
@@ -649,7 +670,7 @@ Request Menu::update(Keys k){
         return {};
     }
     if(k.plus)return {Action::Exit,{}};
-    if(k.r){update_notice.clear();return {Action::CheckUpdate,{},{}};}
+    if(k.r){update_check_failed=false;return {Action::CheckUpdate,{},{}};}
     if(k.l){settings_cursor=0;screen=Screen::Settings;return {};}
     if(k.zr){
         library_filter=(library_filter+1)%3;
@@ -680,7 +701,7 @@ Request Menu::update(Keys k){
     }
     if(k.a){
         const auto& g=games[selected];
-        if(!g.error.empty()){report(tr("Não foi possível abrir","Could not open"),g.error);return {};}
+        if(!g.error.empty()){report(tr("Não foi possível abrir","Could not open","No se pudo abrir"),g.error);return {};}
         if(!g.id.empty()){
             auto gcfg=game_settings(g);
             if(gcfg.find("mods_enabled")==gcfg.end()){
@@ -701,19 +722,19 @@ void Menu::draw(Canvas& c){
     c.FillRoundRect(20,132,47,47,12,MakeColor(36,72,69));
     for(int dx:{0,12})for(int dy:{0,12})c.FillRoundRect(32+dx,144+dy,9,9,2,accent);
     text(c,28,687,"SD",16,muted);
-    text(c,116,53,"N Launcher",29);text(c,116,80,tr("Sua biblioteca, direto no console.","Your library, right on the console."),16,muted);
+    text(c,116,53,"N Launcher",29);text(c,116,80,tr("Sua biblioteca, direto no console.","Your library, right on the console.","Tu biblioteca, directo en la consola."),16,muted);
     c.FillRoundRect(1040,31,202,34,17,panel);text(c,1058,54,"SWITCH 2  /  " NX2LINK_VERSION,14,accent);
     c.FillRect(115,101,1128,1,line);
-    const char* filter_label=library_filter==1?tr("Pasta atual","Current folder"):library_filter==2?tr("Extraídos","Extracted"):tr("Todos","All");
-    text(c,116,139,tr("BIBLIOTECA","LIBRARY"),13,accent);
-    text(c,620,139,std::string(tr("ZR  Filtro: ","ZR  Filter: "))+filter_label,14,library_filter?accent:muted);
-    text(c,875,139,tr("L  Ajustes","L  Settings"),14,muted);
-    text(c,1050,139,std::to_string(games.size())+tr(" jogos encontrados"," games found"),14,muted);
+    const char* filter_label=library_filter==1?tr("Pasta atual","Current folder","Carpeta actual"):library_filter==2?tr("Extraídos","Extracted","Extraídos"):tr("Todos","All","Todos");
+    text(c,116,139,tr("BIBLIOTECA","LIBRARY","BIBLIOTECA"),13,accent);
+    text(c,620,139,std::string(tr("ZR  Filtro: ","ZR  Filter: ","ZR  Filtro: "))+filter_label,14,library_filter?accent:muted);
+    text(c,875,139,tr("L  Ajustes","L  Settings","L  Ajustes"),14,muted);
+    text(c,1050,139,std::to_string(games.size())+tr(" jogos encontrados"," games found"," juegos encontrados"),14,muted);
     if(games.empty()){
-        text(c,155,260,tr("Sua biblioteca começa aqui","Your library starts here"),36);
-        text(c,155,305,tr("Escolha a pasta onde estão seus jogos NUP.","Choose the folder containing your NUP games."),22,muted);
-        text(c,155,344,tr("Arquivos completos e pastas com partes 00, 01… são aceitos.","Single files and split folders (00, 01…) are supported."),18,muted);
-        c.FillRoundRect(155,387,260,52,12,accent);text(c,174,421,tr("−  Escolher pasta","−  Choose folder"),22,bg);
+        text(c,155,260,tr("Sua biblioteca começa aqui","Your library starts here","Tu biblioteca empieza aquí"),36);
+        text(c,155,305,tr("Escolha a pasta onde estão seus jogos NUP.","Choose the folder containing your NUP games.","Elige la carpeta donde están tus juegos NUP."),22,muted);
+        text(c,155,344,tr("Arquivos completos e pastas com partes 00, 01… são aceitos.","Single files and split folders (00, 01…) are supported.","Se admiten archivos completos y carpetas divididas (00, 01…)."),18,muted);
+        c.FillRoundRect(155,387,260,52,12,accent);text(c,174,421,tr("−  Escolher pasta","−  Choose folder","−  Elegir carpeta"),22,bg);
     }else{
         const int page=selected/6*6;
         for(int i=page;i<std::min(page+6,int(games.size()));++i){
@@ -727,46 +748,46 @@ void Menu::draw(Canvas& c){
             c.FillRoundRect(x+14,y+14,130,130,12,MakeColor(35,48,63));
             if(!it->second.Empty())image(c,it->second,x+18,y+18,122,122);
             else{text(c,x+58,y+95,"N",49,accent);}
-            const char* card_status=!g.error.empty()?tr("VERIFICAR ARQUIVO","CHECK FILE"):(g.is_switch1&&sw1_extracted(g)?tr("EXTRAÍDO · PRONTO","EXTRACTED · READY"):tr("PRONTO PARA VERIFICAR","READY TO VERIFY"));
+            const char* card_status=!g.error.empty()?tr("VERIFICAR ARQUIVO","CHECK FILE","COMPROBAR ARCHIVO"):(g.is_switch1&&sw1_extracted(g)?tr("EXTRAÍDO · PRONTO","EXTRACTED · READY","EXTRAÍDO · LISTO"):tr("PRONTO PARA VERIFICAR","READY TO VERIFY","LISTO PARA VERIFICAR"));
             text(c,x+158,y+40,card_status,10,g.error.empty()?accent:MakeColor(255,171,123));
             auto lines=WrapLines(font,g.title,21,184);int ty=y+73;
             for(std::size_t j=0;j<std::min<std::size_t>(3,lines.size());++j){text(c,x+158,ty,fit(lines[j],184,21),21);ty+=25;}
             text(c,x+158,y+153,Flow::HumanSize(g.size),17,muted);
             const auto sw1_color=MakeColor(96,198,255);
             const auto plat_color=g.is_switch1?sw1_color:accent;
-            std::string badge=g.format=="nup"?(g.is_switch1?"SW1 · NUP":"SW2 · NUP"):(g.format=="xci"?"SW1 · XCI":g.format=="nsz"?"SW1 · NSZ":g.format=="sw1"?tr("SW1 · PRONTO","SW1 · READY"):"SW1 · NSP");
-            if(g.parts>1)badge+=" · "+std::to_string(g.parts)+tr("P","P");
+            std::string badge=g.format=="nup"?(g.is_switch1?"SW1 · NUP":"SW2 · NUP"):(g.format=="xci"?"SW1 · XCI":g.format=="nsz"?"SW1 · NSZ":g.format=="sw1"?tr("SW1 · PRONTO","SW1 · READY","SW1 · LISTO"):"SW1 · NSP");
+            if(g.parts>1)badge+=" · "+std::to_string(g.parts)+"P";
             if(!g.update_path.empty())badge+=" · +UPD";
             if(!g.dlc_paths.empty())badge+=" · +DLC";
             text(c,x+16,y+180,badge,12,plat_color);
-            text(c,x+202,y+180,g.id.empty()?tr("ID indisponível","ID unavailable"):g.id,11,muted);
+            text(c,x+202,y+180,g.id.empty()?tr("ID indisponível","ID unavailable","ID no disponible"):g.id,11,muted);
         }
     }
-    if(!update_notice.empty())text(c,116,607,fit(update_notice,1125,16),16,muted);
+    if(update_check_failed)text(c,116,607,fit(tr("Não foi possível verificar atualizações. R permite tentar novamente.","Could not check for updates. Press R to try again.","No se pudieron comprobar las actualizaciones. Pulsa R para reintentar."),1125,16),16,muted);
     c.FillRoundRect(116,620,1125,37,9,panel);text(c,132,644,fit(folder,1080,15),15,muted);
-    text(c,117,692,tr("A  Jogar","A  Play"),19,accent);text(c,258,692,tr("Y  Opções","Y  Options"),18);text(c,430,692,tr("X  Recarregar","X  Refresh"),18,muted);
-    text(c,641,692,tr("−  Pasta","−  Folder"),18,muted);text(c,813,692,tr("R  Atualizações","R  Updates"),18,muted);text(c,1123,692,tr("+  Sair","+  Exit"),18,muted);
+    text(c,117,692,tr("A  Jogar","A  Play","A  Jugar"),19,accent);text(c,258,692,tr("Y  Opções","Y  Options","Y  Opciones"),18);text(c,430,692,tr("X  Recarregar","X  Refresh","X  Recargar"),18,muted);
+    text(c,641,692,tr("−  Pasta","−  Folder","−  Carpeta"),18,muted);text(c,813,692,tr("R  Atualizações","R  Updates","R  Actualizaciones"),18,muted);text(c,1123,692,tr("+  Sair","+  Exit","+  Salir"),18,muted);
     if(screen!=Screen::Library){
         c.FillRect(0,0,1280,720,MakeColor(0,0,0,185));
         c.FillRoundRect(238,126,805,476,22,panel);
         if(screen==Screen::Settings){
-            text(c,270,170,tr("Ajustes do aplicativo","App settings"),26);
+            text(c,270,170,tr("Ajustes do aplicativo","App settings","Ajustes de la aplicación"),26);
             const char* s_labels[]={
-                tr("Verificar atualizações ao abrir","Check for updates on startup"),
-                tr("Idioma do menu / Language","Menu language / Idioma"),
-                tr("Canal de atualização","Update channel"),
-                tr("Filtro da biblioteca","Library filter"),
-                tr("Idioma dos jogos (Switch 2)","Game language (Switch 2)"),
-                tr("Doador manual de exploit (SW1)","Manual exploit donor (SW1)")
+                tr("Verificar atualizações ao abrir","Check for updates on startup","Comprobar actualizaciones al abrir"),
+                tr("Idioma do menu / Language","Menu language / Idioma","Idioma del menú / Language"),
+                tr("Canal de atualização","Update channel","Canal de actualización"),
+                tr("Filtro da biblioteca","Library filter","Filtro de biblioteca"),
+                tr("Idioma dos jogos (Switch 2)","Game language (Switch 2)","Idioma de los juegos (Switch 2)"),
+                tr("Doador manual de exploit (SW1)","Manual exploit donor (SW1)","Donante manual de exploit (SW1)")
             };
-            const char* gl_val=english?kGameLangs[game_lang].en:kGameLangs[game_lang].pt;
+            const char* gl_val=tr(kGameLangs[game_lang].pt,kGameLangs[game_lang].en,kGameLangs[game_lang].es);
             const char* s_values[]={
-                automatic_updates?tr("Ativada","Enabled"):tr("Desativada","Disabled"),
-                english?"English":"Português",
-                beta_updates?tr("Testes (Beta)","Test (Beta)"):tr("Estável","Stable"),
+                automatic_updates?tr("Ativada","Enabled","Activado"):tr("Desativada","Disabled","Desactivado"),
+                nx2link::ui_lang_name(lang),
+                beta_updates?tr("Testes (Beta)","Test (Beta)","Pruebas (Beta)"):tr("Estável","Stable","Estable"),
                 filter_label,
                 gl_val,
-                allow_exploit_donors?tr("Permitido (risco!)","Allowed (risk!)"):tr("Bloqueado","Blocked")
+                allow_exploit_donors?tr("Permitido (risco!)","Allowed (risk!)","Permitido (¡riesgo!)"):tr("Bloqueado","Blocked","Bloqueado")
             };
             for(int i=0;i<6;++i){
                 int y=192+i*44;
@@ -776,29 +797,35 @@ void Menu::draw(Canvas& c){
             }
             const char* s_help=settings_cursor==0
                 ?tr("Ao abrir o N Launcher, consulta se existe uma nova versão. Você confirma antes de baixar e instalar. A opção R continua disponível.",
-                    "Checks for a new release when N Launcher starts. You confirm before anything is downloaded or installed. R remains available anytime.")
+                    "Checks for a new release when N Launcher starts. You confirm before anything is downloaded or installed. R remains available anytime.",
+                    "Al abrir N Launcher, comprueba si hay una nueva versión. Confirmas antes de descargar e instalar. La opción R sigue disponible siempre.")
                 :settings_cursor==1
-                ?tr("Altera o idioma da interface do N Launcher entre Português e English. A preferência é salva automaticamente.",
-                    "Switches the N Launcher interface language between Português and English. Your choice is saved automatically.")
+                ?tr("Altera o idioma da interface do N Launcher entre Português, English e Español. A preferência é salva automaticamente.",
+                    "Switches the N Launcher interface language between Português, English, and Español. Your choice is saved automatically.",
+                    "Cambia el idioma de la interfaz de N Launcher entre Português, English y Español. Tu preferencia se guarda automáticamente.")
                 :settings_cursor==2
                 ?tr("Estável instala apenas releases públicas. Testes (Beta) permite baixar builds de teste (beta-latest) direto pelo R sem afetar usuários estáveis.",
-                    "Stable installs public releases only. Test (Beta) lets you install rolling test builds (beta-latest) via R without affecting stable users.")
+                    "Stable installs public releases only. Test (Beta) lets you install rolling test builds (beta-latest) via R without affecting stable users.",
+                    "Estable instala solo versiones públicas. Pruebas (Beta) permite descargar builds de prueba (beta-latest) con R sin afectar a usuarios estables.")
                 :settings_cursor==3
                 ?tr("Escolhe o que exibir na biblioteca: Todos, apenas os arquivos da Pasta atual, ou apenas jogos Switch 1 Extraídos (atalho: ZR na biblioteca).",
-                    "Choose what to show in the library: All, only files in the Current folder, or only Extracted Switch 1 games (shortcut: ZR in library).")
+                    "Choose what to show in the library: All, only files in the Current folder, or only Extracted Switch 1 games (shortcut: ZR in library).",
+                    "Elige qué mostrar en la biblioteca: Todos, solo archivos de la Carpeta actual o solo juegos de Switch 1 Extraídos (atajo: ZR en la biblioteca).")
                 :settings_cursor==4
                 ?tr("Força o idioma informado aos jogos Switch 2 (.nup) mesmo com o console em inglês (ex.: CivSwitch). Sistema mantém o idioma padrão do console.",
-                    "Overrides the language reported to Switch 2 (.nup) games even when the console is in English (e.g., CivSwitch). System keeps the console default.")
+                    "Overrides the language reported to Switch 2 (.nup) games even when the console is in English (e.g., CivSwitch). System keeps the console default.",
+                    "Fuerza el idioma informado a los juegos de Switch 2 (.nup) aunque la consola esté en inglés (ej.: CivSwitch). Sistema mantiene el idioma de la consola.")
                 :tr("Permite listar jogos de exploit (Civ VII, SmileBASIC 4, Seedsow) na escolha MANUAL de doador. Nunca são usados no automático. Risco de afetar o desbloqueio!",
-                    "Allows exploit titles (Civ VII, SmileBASIC 4, Seedsow) in MANUAL donor selection. Never used automatically. Risk of affecting your exploit save!");
+                    "Allows exploit titles (Civ VII, SmileBASIC 4, Seedsow) in MANUAL donor selection. Never used automatically. Risk of affecting your exploit save!",
+                    "Permite listar títulos de exploit (Civ VII, SmileBASIC 4, Seedsow) en la selección MANUAL de donante. Nunca se usan en automático. ¡Riesgo para tu exploit!");
             int y=476;for(const auto& row:WrapLines(font,s_help,16,720)){text(c,273,y,row,16,muted);y+=23;}
-            text(c,273,578,tr("A / Esq / Dir  Alterar   ·   B  Voltar","A / Left / Right  Change   ·   B  Back"),18,accent);
+            text(c,273,578,tr("A / Esq / Dir  Alterar   ·   B  Voltar","A / Left / Right  Change   ·   B  Back","A / Izq / Der  Cambiar   ·   B  Volver"),18,accent);
         }else if(screen==Screen::Picker){
-            text(c,270,171,tr("Onde estão seus jogos?","Where are your games?"),28);text(c,270,207,fit(picker,730,16),16,accent);
-            if(dirs.empty())text(c,273,274,tr("Nenhuma subpasta. Y seleciona esta pasta.","No subfolders. Press Y to use this folder."),19,muted);
+            text(c,270,171,tr("Onde estão seus jogos?","Where are your games?","¿Dónde están tus juegos?"),28);text(c,270,207,fit(picker,730,16),16,accent);
+            if(dirs.empty())text(c,273,274,tr("Nenhuma subpasta. Y seleciona esta pasta.","No subfolders. Press Y to use this folder.","Sin subcarpetas. Pulsa Y para usar esta carpeta."),19,muted);
             int first=folder_cursor/6*6;
             for(int i=first;i<std::min(first+6,int(dirs.size()));++i){int y=229+(i-first)*47;c.FillRoundRect(265,y,750,42,8,i==folder_cursor?MakeColor(36,72,69):panel);text(c,282,y+28,fit(dirs[i],705,19),19,i==folder_cursor?accent:white);}
-            text(c,274,574,tr("A  Abrir   ·   B  Voltar   ·   Y  Usar esta pasta","A  Open   ·   B  Back   ·   Y  Use this folder"),18,accent);
+            text(c,274,574,tr("A  Abrir   ·   B  Voltar   ·   Y  Usar esta pasta","A  Open   ·   B  Back   ·   Y  Use this folder","A  Abrir   ·   B  Volver   ·   Y  Usar esta carpeta"),18,accent);
         }else if(screen==Screen::Options){
             const auto& g=games[selected];
             std::string sub=g.title;
@@ -806,62 +833,62 @@ void Menu::draw(Canvas& c){
             if(g.is_switch1&&sw1_extracted(g)){
                 nx2link::Sw1ExtractInfo ex;
                 if(nx2link::read_extracted_sw1_info(std::filesystem::u8path(Flow::OnCard(g.Folder()+"/game")),ex)&&!ex.version.empty()){
-                    sub+=" · "+std::string(tr("Extraído v","Extracted v"))+ex.version;
+                    sub+=" · "+std::string(tr("Extraído v","Extracted v","Extraído v"))+ex.version;
                 }
             }
-            text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(sub,730,18),18,muted);
+            text(c,270,175,tr("Opções do jogo","Game options","Opciones del juego"),28);text(c,270,210,fit(sub,730,18),18,muted);
             std::string row_str[9];
             const int nrows=9;
             int active_mods=0;
             for(const auto& m:mod_entries)if(m.enabled)++active_mods;
             const std::string mods_row=!mod_entries.empty()
                 ?(active_mods>0
-                    ?(std::string("Mods: ")+std::to_string(active_mods)+" / "+std::to_string(mod_entries.size())+tr(" ativos…"," active…"))
-                    :(std::string(tr("Mods: Nenhum ativo (","Mods: None active ("))+std::to_string(mod_entries.size())+tr(" disp.)…"," avail.)…")))
-                :tr("Mods: Configurar pasta / ver instruções…","Mods: Set up folder / view instructions…");
+                    ?(std::string("Mods: ")+std::to_string(active_mods)+" / "+std::to_string(mod_entries.size())+tr(" ativos…"," active…"," activos…"))
+                    :(std::string(tr("Mods: Nenhum ativo (","Mods: None active (","Mods: Ninguno activo ("))+std::to_string(mod_entries.size())+tr(" disp.)…"," avail.)…"," disp.)…")))
+                :tr("Mods: Configurar pasta / ver instruções…","Mods: Set up folder / view instructions…","Mods: Configurar carpeta / ver instrucciones…");
             if(g.is_switch1){
                 const std::string upd=g.format!="nup"?effective_update(g):std::string{};
-                row_str[0]=tr("Doador (LayeredFS)","Donor title (LayeredFS)");
+                row_str[0]=tr("Doador (LayeredFS)","Donor title (LayeredFS)","Título donante (LayeredFS)");
                 row_str[1]=!upd.empty()
-                    ?(std::string(tr("Aplicar update","Apply update"))+(g.update_version.empty()?"":(" v"+g.update_version))+tr(" / Re-extrair"," / Re-extract"))
-                    :tr("Extrair jogo sem iniciar","Extract game without launching");
+                    ?(std::string(tr("Aplicar update","Apply update","Aplicar actualización"))+(g.update_version.empty()?"":(" v"+g.update_version))+tr(" / Re-extrair"," / Re-extract"," / Reextraer"))
+                    :tr("Extrair jogo sem iniciar","Extract game without launching","Extraer juego sin iniciar");
                 const auto dlcs=g.format!="nup"?game_dlcs(g):std::vector<std::string>{};
                 row_str[2]=g.format=="nup"
                     ?((g.id.size()>=2&&!(g.id[0]=='0'&&g.id[1]=='1'))
-                        ?tr("Modo: LayeredFS (voltar p/ Loader direto)","Mode: LayeredFS (switch to Direct loader)")
-                        :tr("Update: Embutido no NUP","Update: Bundled in NUP"))
+                        ?tr("Modo: LayeredFS (voltar p/ Loader direto)","Mode: LayeredFS (switch to Direct loader)","Modo: LayeredFS (volver a Cargador directo)")
+                        :tr("Update: Embutido no NUP","Update: Bundled in NUP","Actualización: Incluida en el NUP"))
                     :!upd.empty()
-                    ?(std::string(tr("Update: ","Update: "))+basename_of(upd))
-                    :(update_is_disabled(g)?std::string(tr("Update: Desativado (alterar)","Update: Disabled (change)"))
-                      :std::string(tr("Selecionar update ou DLC manualmente (.nsp/.nsz)","Select update or DLC manually (.nsp/.nsz)")));
-                row_str[3]=tr("Excluir arquivos / preparação…","Delete files / preparation…");
-                row_str[4]=tr("Ver registros da última operação","View last operation logs");
+                    ?(std::string(tr("Update: ","Update: ","Actualización: "))+basename_of(upd))
+                    :(update_is_disabled(g)?std::string(tr("Update: Desativado (alterar)","Update: Disabled (change)","Actualización: Desactivada (cambiar)"))
+                      :std::string(tr("Selecionar update ou DLC manualmente (.nsp/.nsz)","Select update or DLC manually (.nsp/.nsz)","Seleccionar actualización o DLC manualmente (.nsp/.nsz)")));
+                row_str[3]=tr("Excluir arquivos / preparação…","Delete files / preparation…","Eliminar archivos / preparación…");
+                row_str[4]=tr("Ver registros da última operação","View last operation logs","Ver registros de la última operación");
                 row_str[5]=!opt_standin
-                    ?tr("Stand-in + Saves no SD: Desativado","Stand-in + SD saves: Off")
+                    ?tr("Stand-in + Saves no SD: Desativado","Stand-in + SD saves: Off","Stand-in + Partidas en SD: Desactivado")
                     :opt_sd_saves
-                    ?tr("Stand-in + Saves no SD: Ativado","Stand-in + SD saves: On")
-                    :tr("Stand-in: Ativado · Saves: Troca doador","Stand-in: On · Saves: Swap donor");
+                    ?tr("Stand-in + Saves no SD: Ativado","Stand-in + SD saves: On","Stand-in + Partidas en SD: Activado")
+                    :tr("Stand-in: Ativado · Saves: Troca doador","Stand-in: On · Saves: Swap donor","Stand-in: Activado · Partidas: Donante");
                 row_str[6]=opt_gpu_mb
-                    ?(std::string(tr("Memória GPU (LayeredFS): ","GPU memory (LayeredFS): "))+std::to_string(opt_gpu_mb)+tr(" MB (Avançado)"," MB (Advanced)"))
-                    :tr("Memória GPU (LayeredFS): Automático","GPU memory (LayeredFS): Automatic");
+                    ?(std::string(tr("Memória GPU (LayeredFS): ","GPU memory (LayeredFS): ","Memoria GPU (LayeredFS): "))+std::to_string(opt_gpu_mb)+tr(" MB (Avançado)"," MB (Advanced)"," MB (Avanzado)"))
+                    :tr("Memória GPU (LayeredFS): Automático","GPU memory (LayeredFS): Automatic","Memoria GPU (LayeredFS): Automático");
                 row_str[7]=mods_row;
-                const std::string found=dlcs.empty()?std::string(tr(" (nenhum encontrado)"," (none found)"))
-                                                    :(" ("+std::to_string(dlcs.size())+tr(" encontrado"," found")+(dlcs.size()>1?tr("s",""):"")+")");
-                row_str[8]=g.format=="nup"?std::string(tr("DLC: Não disponível para NUP","DLC: Not available for NUP"))
-                          :dlc_is_off(g)?std::string(tr("DLC: Desligado (jogar sem DLC)","DLC: Off (play without DLC)"))+found
-                          :std::string(tr("DLC: Ligado (extrair e usar)","DLC: On (extract and use)"))+found;
+                const std::string found=dlcs.empty()?std::string(tr(" (nenhum encontrado)"," (none found)"," (ninguno encontrado)"))
+                                                    :(" ("+std::to_string(dlcs.size())+(dlcs.size()>1?tr(" encontrados"," found"," encontrados"):tr(" encontrado"," found"," encontrado"))+")");
+                row_str[8]=g.format=="nup"?std::string(tr("DLC: Não disponível para NUP","DLC: Not available for NUP","DLC: No disponible para NUP"))
+                          :dlc_is_off(g)?std::string(tr("DLC: Desligado (jogar sem DLC)","DLC: Off (play without DLC)","DLC: Desactivado (jugar sin DLC)"))+found
+                          :std::string(tr("DLC: Ligado (extrair e usar)","DLC: On (extract and use)","DLC: Activado (extraer y usar)"))+found;
             }else{
-                row_str[0]=tr("Memória por jogo","Per-game memory");
-                row_str[1]=tr("Preparar e verificar jogo","Prepare and verify game");
-                row_str[2]=tr("Conferir integridade do índice","Inspect index integrity");
-                row_str[3]=tr("Testar carregador da sessão","Test session loader");
-                row_str[4]=tr("Ver registros da última operação","View last operation logs");
-                row_str[5]=tr("Excluir arquivo (.nup)…","Delete file (.nup)…");
+                row_str[0]=tr("Memória por jogo","Per-game memory","Memoria por juego");
+                row_str[1]=tr("Preparar e verificar jogo","Prepare and verify game","Preparar y verificar juego");
+                row_str[2]=tr("Conferir integridade do índice","Inspect index integrity","Comprobar integridad del índice");
+                row_str[3]=tr("Testar carregador da sessão","Test session loader","Probar cargador de la sesión");
+                row_str[4]=tr("Ver registros da última operação","View last operation logs","Ver registros de la última operación");
+                row_str[5]=tr("Excluir arquivo (.nup)…","Delete file (.nup)…","Eliminar archivo (.nup)…");
                 row_str[6]=mods_row;
-                row_str[7]=tr("Modo: Loader direto (trocar p/ LayeredFS)","Mode: Direct loader (switch to LayeredFS)");
+                row_str[7]=tr("Modo: Loader direto (trocar p/ LayeredFS)","Mode: Direct loader (switch to LayeredFS)","Modo: Cargador directo (cambiar a LayeredFS)");
                 row_str[8]=opt_debug_log
-                    ?tr("Log detalhado (debug): Ligado","Detailed debug log: On")
-                    :tr("Log detalhado (debug): Desligado","Detailed debug log: Off");
+                    ?tr("Log detalhado (debug): Ligado","Detailed debug log: On","Registro detallado (debug): Activado")
+                    :tr("Log detalhado (debug): Desligado","Detailed debug log: Off","Registro detallado (debug): Desactivado");
             }
             const int rstep=nrows>8?35:39;
             const int rh=nrows>8?31:34;
@@ -869,46 +896,46 @@ void Menu::draw(Canvas& c){
             const int rtop=nrows>8?222:226;
             const int rfs=nrows>8?16:17;
             for(int i=0;i<nrows;++i){int y=rtop+i*rstep;c.FillRoundRect(265,y,750,rh,9,cursor==i?MakeColor(36,72,69):bg);text(c,284,y+rty,fit(row_str[i],710,rfs),rfs,cursor==i?accent:white);}
-            text(c,272,564,tr("A  Selecionar   ·   B  Voltar","A  Select   ·   B  Back"),18,muted);
+            text(c,272,564,tr("A  Selecionar   ·   B  Voltar","A  Select   ·   B  Back","A  Seleccionar   ·   B  Volver"),18,muted);
         }else if(screen==Screen::Mods){
             const auto& g=games[selected];
             std::string sub=g.title+(g.id.empty()?"":(" · "+g.id));
-            text(c,270,175,tr("Mods do jogo","Game mods"),28);text(c,270,210,fit(sub,730,17),17,muted);
+            text(c,270,175,tr("Mods do jogo","Game mods","Mods del juego"),28);text(c,270,210,fit(sub,730,17),17,muted);
             int first=mods_cursor/6*6;
             for(int i=first;i<std::min(first+6,int(mod_entries.size()));++i){
                 int y=232+(i-first)*47;
                 const auto& m=mod_entries[i];
-                const std::string label=(m.enabled?"[X] ":"[ ] ")+(m.name=="."?std::string(tr("Mods (pasta raiz)","Mods (root folder)")):m.name);
+                const std::string label=(m.enabled?"[X] ":"[ ] ")+(m.name=="."?std::string(tr("Mods (pasta raiz)","Mods (root folder)","Mods (carpeta raíz)")):m.name);
                 c.FillRoundRect(265,y,750,41,8,i==mods_cursor?MakeColor(36,72,69):bg);
                 text(c,284,y+27,fit(label,710,18),18,i==mods_cursor?accent:(m.enabled?white:muted));
             }
-            text(c,272,564,tr("A  Ativar/Desativar   ·   X  Instruções   ·   B  Voltar","A  Toggle   ·   X  Instructions   ·   B  Back"),17,muted);
+            text(c,272,564,tr("A  Ativar/Desativar   ·   X  Instruções   ·   B  Voltar","A  Toggle   ·   X  Instructions   ·   B  Back","A  Activar/Desactivar   ·   X  Instrucciones   ·   B  Volver"),17,muted);
         }else if(screen==Screen::UpdatePicker){
-            text(c,270,171,tr("Selecionar update ou DLC (.nsp / .nsz)","Select update or DLC (.nsp / .nsz)"),26);
+            text(c,270,171,tr("Selecionar update ou DLC (.nsp / .nsz)","Select update or DLC (.nsp / .nsz)","Seleccionar actualización o DLC (.nsp / .nsz)"),26);
             text(c,270,204,fit(upd_picker,730,15),15,accent);
-            if(upd_entries.empty())text(c,273,274,tr("Nenhum .nsp/.nsz ou subpasta aqui.","No .nsp/.nsz or subfolders here."),19,muted);
+            if(upd_entries.empty())text(c,273,274,tr("Nenhum .nsp/.nsz ou subpasta aqui.","No .nsp/.nsz or subfolders here.","No hay archivos .nsp/.nsz ni subcarpetas aquí."),19,muted);
             int first=upd_cursor/6*6;
             for(int i=first;i<std::min(first+6,int(upd_entries.size()));++i){
                 int y=229+(i-first)*47;
                 c.FillRoundRect(265,y,750,42,8,i==upd_cursor?MakeColor(36,72,69):bg);
                 text(c,282,y+28,fit(upd_entries[i],705,18),18,i==upd_cursor?accent:white);
             }
-            text(c,273,574,tr("A  Selecionar/Abrir  ·  X  Automático  ·  B  Voltar","A  Select/Open  ·  X  Automatic  ·  B  Back"),17,accent);
+            text(c,273,574,tr("A  Selecionar/Abrir  ·  X  Automático  ·  B  Voltar","A  Select/Open  ·  X  Automatic  ·  B  Back","A  Seleccionar/Abrir  ·  X  Automático  ·  B  Volver"),17,accent);
         }else if(screen==Screen::DeleteConfirm){
             const auto& g=games[selected];
             const bool is_nup=g.format=="nup"&&!g.is_switch1;
             const bool has_orig=!g.path.empty(),has_prep=g.is_switch1&&sw1_extracted(g);
             std::vector<std::pair<std::string,std::string>> opts;
-            if(has_orig&&has_prep)opts.push_back({tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)"),
-                                                  tr("Mantém a preparação extraída pronta para jogar.","Keeps the extracted game ready to play.")});
-            if(has_prep)opts.push_back({tr("Excluir preparação (dados extraídos)","Delete preparation (extracted data)"),
-                                        has_orig?tr("Libera espaço e mantém o arquivo original.","Frees space and keeps the original file.")
-                                                :tr("Remove o jogo da biblioteca.","Removes the game from the library.")});
-            if(has_orig)opts.push_back({has_prep?tr("Excluir original + preparação","Delete original + preparation")
-                                                :(is_nup?tr("Excluir arquivo (.nup)","Delete file (.nup)")
-                                                        :tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)")),
-                                        tr("Remove o jogo da biblioteca para liberar espaço.","Removes the game from the library to free space.")});
-            text(c,270,175,tr("Excluir arquivos do jogo","Delete game files"),28);
+            if(has_orig&&has_prep)opts.push_back({tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)","Eliminar archivo original (.nsp/.xci/.nsz)"),
+                                                  tr("Mantém a preparação extraída pronta para jogar.","Keeps the extracted game ready to play.","Conserva el juego extraído listo para jugar.")});
+            if(has_prep)opts.push_back({tr("Excluir preparação (dados extraídos)","Delete preparation (extracted data)","Eliminar preparación (datos extraídos)"),
+                                        has_orig?tr("Libera espaço e mantém o arquivo original.","Frees space and keeps the original file.","Libera espacio y conserva el archivo original.")
+                                                :tr("Remove o jogo da biblioteca.","Removes the game from the library.","Elimina el juego de la biblioteca.")});
+            if(has_orig)opts.push_back({has_prep?tr("Excluir original + preparação","Delete original + preparation","Eliminar original + preparación")
+                                                :(is_nup?tr("Excluir arquivo (.nup)","Delete file (.nup)","Eliminar archivo (.nup)")
+                                                        :tr("Excluir arquivo original (.nsp/.xci/.nsz)","Delete original file (.nsp/.xci/.nsz)","Eliminar archivo original (.nsp/.xci/.nsz)")),
+                                        tr("Remove o jogo da biblioteca para liberar espaço.","Removes the game from the library to free space.","Elimina el juego de la biblioteca para liberar espacio.")});
+            text(c,270,175,tr("Excluir arquivos do jogo","Delete game files","Eliminar archivos del juego"),28);
             text(c,270,210,fit(g.title,730,18),18,accent);
             for(int i=0;i<int(opts.size());++i){
                 int y=240+i*74;
@@ -916,37 +943,37 @@ void Menu::draw(Canvas& c){
                 text(c,284,y+28,fit(opts[i].first,710,19),19,delete_cursor==i?MakeColor(255,171,123):white);
                 text(c,284,y+50,fit(opts[i].second,710,15),15,muted);
             }
-            text(c,273,490,is_nup?tr("Os seus saves (save/) são sempre preservados.","Your saves (save/) are always preserved.")
-                                 :tr("Os seus saves (lfs-save) são sempre preservados.","Your saves (lfs-save) are always preserved."),17,muted);
-            text(c,273,574,tr("A  Confirmar exclusão   ·   B  Cancelar","A  Confirm delete   ·   B  Cancel"),18,MakeColor(255,171,123));
+            text(c,273,490,is_nup?tr("Os seus saves (save/) são sempre preservados.","Your saves (save/) are always preserved.","Tus partidas guardadas (save/) siempre se conservan.")
+                                 :tr("Os seus saves (lfs-save) são sempre preservados.","Your saves (lfs-save) are always preserved.","Tus partidas guardadas (lfs-save) siempre se conservan."),17,muted);
+            text(c,273,574,tr("A  Confirmar exclusão   ·   B  Cancelar","A  Confirm delete   ·   B  Cancel","A  Confirmar eliminación   ·   B  Cancelar"),18,MakeColor(255,171,123));
         }else if(screen==Screen::Donor){
-            text(c,270,170,tr("Título doador (Switch 1)","Donor title (Switch 1)"),26);
+            text(c,270,170,tr("Título doador (Switch 1)","Donor title (Switch 1)","Título donante (Switch 1)"),26);
             text(c,270,198,fit(games[selected].title,730,16),16,muted);
             if(!donor_reqs.empty())text(c,270,222,fit(donor_reqs,730,15),15,accent);
             const int total=int(donors.size())+1;
             const int first=donor_cursor/6*6;
             for(int i=first;i<std::min(first+6,total);++i){
                 int y=242+(i-first)*46;
-                std::string label=i==0?tr("Automático (recomendado)","Automatic (recommended)"):donors[i-1].name;
+                std::string label=i==0?tr("Automático (recomendado)","Automatic (recommended)","Automático (recomendado)"):donors[i-1].name;
                 c.FillRoundRect(265,y,750,40,8,i==donor_cursor?MakeColor(36,72,69):bg);
                 text(c,284,y+27,fit(label,705,19),19,i==donor_cursor?accent:white);
             }
-            text(c,273,574,tr("A  Selecionar doador   ·   B  Voltar","A  Select donor   ·   B  Back"),18,accent);
+            text(c,273,574,tr("A  Selecionar doador   ·   B  Voltar","A  Select donor   ·   B  Back","A  Seleccionar donante   ·   B  Volver"),18,accent);
         }else if(screen==Screen::Memory){
-            text(c,270,175,tr("Memória por jogo","Per-game memory"),28);text(c,270,210,fit(games[selected].title,730,18),18,muted);
-            const char* labels[]={tr("Memória do jogo","Game memory"),tr("Reserva do carregador","Loader reservation")};
-            for(int i=0;i<2;++i){int y=242+i*73;auto value=i==0?memory.game_mb:memory.loader_mb;std::string shown=value?std::to_string(value)+" MiB":tr("Automático","Automatic");
+            text(c,270,175,tr("Memória por jogo","Per-game memory","Memoria por juego"),28);text(c,270,210,fit(games[selected].title,730,18),18,muted);
+            const char* labels[]={tr("Memória do jogo","Game memory","Memoria del juego"),tr("Reserva do carregador","Loader reservation","Reserva del cargador")};
+            for(int i=0;i<2;++i){int y=242+i*73;auto value=i==0?memory.game_mb:memory.loader_mb;std::string shown=value?std::to_string(value)+" MiB":tr("Automático","Automatic","Automático");
                 c.FillRoundRect(265,y,750,61,10,memory_cursor==i?MakeColor(36,72,69):bg);text(c,284,y+39,labels[i],22,memory_cursor==i?accent:white);text(c,782,y+39,shown,20,accent);}
             std::string help=memory_cursor==0
-                ?tr("Limite informado ao jogo na abertura. Valores altos demais podem impedir o início. Automático mantém o padrão.","Memory limit reported to the game at launch. Values too high may prevent startup. Automatic keeps the default.")
-                :tr("Reserva inicial para módulos e leituras. Reservar demais reduz o espaço disponível ao jogo. Automático inicia com 1536 MiB e devolve o excedente.","Initial reservation for modules and reads. Reserving too much reduces space available to the game. Automatic starts with 1536 MiB and returns unused memory.");
+                ?tr("Limite informado ao jogo na abertura. Valores altos demais podem impedir o início. Automático mantém o padrão.","Memory limit reported to the game at launch. Values too high may prevent startup. Automatic keeps the default.","Límite informado al juego al iniciar. Valores demasiado altos pueden impedir el arranque. Automático mantiene el valor por defecto.")
+                :tr("Reserva inicial para módulos e leituras. Reservar demais reduz o espaço disponível ao jogo. Automático inicia com 1536 MiB e devolve o excedente.","Initial reservation for modules and reads. Reserving too much reduces space available to the game. Automatic starts with 1536 MiB and returns unused memory.","Reserva inicial para módulos y lecturas. Reservar demasiado reduce el espacio disponible para el juego. Automático empieza con 1536 MiB y devuelve el sobrante.");
             int y=433;for(const auto& line:WrapLines(font,help,18,720)){text(c,273,y,line,18,muted);y+=28;}
-            text(c,273,574,tr("Esq/Dir  Ajustar  ·  A  Salvar  ·  X  Auto  ·  B  Cancelar","Left/Right  Adjust  ·  A  Save  ·  X  Auto  ·  B  Cancel"),16,accent);
+            text(c,273,574,tr("Esq/Dir  Ajustar  ·  A  Salvar  ·  X  Auto  ·  B  Cancelar","Left/Right  Adjust  ·  A  Save  ·  X  Auto  ·  B  Cancel","Izq/Der  Ajustar  ·  A  Guardar  ·  X  Auto  ·  B  Cancelar"),16,accent);
         }else if(screen==Screen::Update){
-            text(c,270,179,tr("Atualizar N Launcher","Update N Launcher"),28);text(c,273,238,std::string(tr("Versão atual: ","Current version: "))+NX2LINK_VERSION,22,muted);text(c,273,278,std::string(tr("Nova versão: ","New version: "))+update_version,24,accent);text(c,273,320,"Download: "+Flow::HumanSize(update_size),20,muted);
-            text(c,273,398,tr("O aplicativo será verificado antes da instalação.","The application will be verified before installation."),19);text(c,273,432,tr("Jogos, cache, perfis e saves serão mantidos.","Games, cache, profiles and saves will be preserved."),19,muted);text(c,273,574,tr("A  Baixar e atualizar   ·   B  Cancelar","A  Download and update   ·   B  Cancel"),18,accent);
+            text(c,270,179,tr("Atualizar N Launcher","Update N Launcher","Actualizar N Launcher"),28);text(c,273,238,std::string(tr("Versão atual: ","Current version: ","Versión actual: "))+NX2LINK_VERSION,22,muted);text(c,273,278,std::string(tr("Nova versão: ","New version: ","Nueva versión: "))+update_version,24,accent);text(c,273,320,std::string(tr("Download: ","Download: ","Descarga: "))+Flow::HumanSize(update_size),20,muted);
+            text(c,273,398,tr("O aplicativo será verificado antes da instalação.","The application will be verified before installation.","La aplicación se verificará antes de la instalación."),19);text(c,273,432,tr("Jogos, cache, perfis e saves serão mantidos.","Games, cache, profiles and saves will be preserved.","Los juegos, caché, perfiles y partidas se conservarán."),19,muted);text(c,273,574,tr("A  Baixar e atualizar   ·   B  Cancelar","A  Download and update   ·   B  Cancel","A  Descargar y actualizar   ·   B  Cancelar"),18,accent);
         }else if(screen==Screen::Restart){
-            text(c,270,180,tr("Atualização instalada","Update installed"),28);text(c,273,252,tr("Reabra o N Launcher para usar a nova versão.","Reopen N Launcher to use the new version."),22);text(c,273,300,tr("A versão anterior fica preservada até a confirmação.","The previous version is kept until confirmed."),18,muted);text(c,273,574,tr("A  Reabrir agora   ·   B  Voltar ao hbmenu","A  Reopen now   ·   B  Return to hbmenu"),18,accent);
+            text(c,270,180,tr("Atualização instalada","Update installed","Actualización instalada"),28);text(c,273,252,tr("Reabra o N Launcher para usar a nova versão.","Reopen N Launcher to use the new version.","Vuelve a abrir N Launcher para usar la nueva versión."),22);text(c,273,300,tr("A versão anterior fica preservada até a confirmação.","The previous version is kept until confirmed.","La versión anterior se conserva hasta la confirmación."),18,muted);text(c,273,574,tr("A  Reabrir agora   ·   B  Voltar ao hbmenu","A  Reopen now   ·   B  Return to hbmenu","A  Reabrir ahora   ·   B  Volver a hbmenu"),18,accent);
         }else{
             text(c,270,180,fit(title,730,28),28);
             auto lines=message_lines();int y=228;auto first=working&&lines.size()>9?lines.size()-9:message_scroll;
@@ -954,8 +981,8 @@ void Menu::draw(Canvas& c){
             if(working){c.FillRoundRect(272,527,732,8,4,line);
                 int x=progress<0?272+int((frames%90)/90.0f*530):272;
                 int width=progress<0?202:int(732*std::clamp(progress,0.0f,1.0f));
-                c.FillRoundRect(x,527,width,8,4,accent);text(c,272,574,cancel?tr("Cancelando na próxima etapa segura…","Canceling at the next safe step…"):tr("B  Cancelar ao concluir a etapa atual","B  Cancel after current step"),17,muted);}
-            else text(c,272,574,lines.size()>9?tr("A / B  Voltar   ·   Direcional  Rolar texto","A / B  Back   ·   D-pad  Scroll text"):tr("A / B  Voltar à biblioteca","A / B  Back to library"),18,accent);
+                c.FillRoundRect(x,527,width,8,4,accent);text(c,272,574,cancel?tr("Cancelando na próxima etapa segura…","Canceling at the next safe step…","Cancelando en el próximo paso seguro…"):tr("B  Cancelar ao concluir a etapa atual","B  Cancel after current step","B  Cancelar al terminar el paso actual"),17,muted);}
+            else text(c,272,574,lines.size()>9?tr("A / B  Voltar   ·   Direcional  Rolar texto","A / B  Back   ·   D-pad  Scroll text","A / B  Volver   ·   Cruceta  Desplazar texto"):tr("A / B  Voltar à biblioteca","A / B  Back to library","A / B  Volver a la biblioteca"),18,accent);
         }
     }
 }
