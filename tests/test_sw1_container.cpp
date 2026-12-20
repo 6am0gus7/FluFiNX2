@@ -205,6 +205,98 @@ std::vector<uint8_t> wrap_pfs0(const std::string& name, const std::vector<uint8_
     return out;
 }
 
+#ifdef NX2_PC_TOOL
+std::vector<uint8_t> wrap_pfs0_many(const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files) {
+    size_t str_raw = 0;
+    size_t data_total = 0;
+    for (const auto& [name, data] : files) {
+        str_raw += name.size() + 1;
+        data_total += data.size();
+    }
+    const size_t str_sz = (str_raw + 15) & ~size_t(15);
+    const size_t hdr_sz = 0x10 + files.size() * 0x18 + str_sz;
+    std::vector<uint8_t> out(hdr_sz + data_total, 0);
+    std::memcpy(out.data(), "PFS0", 4);
+    wr32(out.data() + 4, uint32_t(files.size()));
+    wr32(out.data() + 8, uint32_t(str_sz));
+    size_t str_off = 0;
+    size_t data_off = 0;
+    for (size_t i = 0; i < files.size(); ++i) {
+        const auto& [name, data] = files[i];
+        uint8_t* ent = out.data() + 0x10 + i * 0x18;
+        wr64(ent, data_off);
+        wr64(ent + 8, data.size());
+        wr32(ent + 16, uint32_t(str_off));
+        std::memcpy(out.data() + 0x10 + files.size() * 0x18 + str_off, name.data(), name.size());
+        std::memcpy(out.data() + hdr_sz + data_off, data.data(), data.size());
+        str_off += name.size() + 1;
+        data_off += data.size();
+    }
+    return out;
+}
+
+std::vector<uint8_t> make_synthetic_program_nca(const uint8_t header_key[32], const uint8_t kak0[16],
+                                                uint64_t title_id, uint32_t content_index,
+                                                const std::vector<uint8_t>& main_bytes,
+                                                const std::vector<uint8_t>& romfs_bytes) {
+    const uint8_t body_key[16] = {2,4,6,8,10,12,14,16,1,3,5,7,9,11,13,15};
+    std::vector<uint8_t> npdm(0x80, 0);
+    std::memcpy(npdm.data(), "META", 4);
+    npdm[0x0C] = 0x01; // 64-bit
+    std::vector<uint8_t> exefs = wrap_pfs0_two("main", main_bytes, "main.npdm", npdm);
+    const size_t exefs_raw = exefs.size();
+    exefs.resize((exefs.size() + 0x1FF) & ~size_t(0x1FF), 0);
+
+    std::vector<uint8_t> romfs = romfs_bytes;
+    const size_t romfs_raw = romfs.size();
+    romfs.resize((romfs.size() + 0x1FF) & ~size_t(0x1FF), 0);
+
+    const uint64_t sec0_base = 0xC00;
+    const uint64_t sec1_base = sec0_base + exefs.size();
+    std::vector<uint8_t> nca(sec1_base + romfs.size(), 0);
+    std::memcpy(nca.data() + 0x200, "NCA3", 4);
+    nca[0x205] = 0; // Program
+    nca[0x206] = 0;
+    wr64(nca.data() + 0x210, title_id);
+    wr32(nca.data() + 0x218, content_index);
+    wr32(nca.data() + 0x240, uint32_t(sec0_base / 0x200));
+    wr32(nca.data() + 0x244, uint32_t(sec1_base / 0x200));
+    wr32(nca.data() + 0x250, uint32_t(sec1_base / 0x200));
+    wr32(nca.data() + 0x254, uint32_t((sec1_base + romfs.size()) / 0x200));
+    aes128_ecb_encrypt_block(kak0, body_key, nca.data() + 0x320);
+
+    uint8_t* fsh0 = nca.data() + 0x400;
+    fsh0[2] = 1; // PFS0 (ExeFS)
+    fsh0[4] = 3; // CTR
+    wr64(fsh0 + 0x40, 0);
+    wr64(fsh0 + 0x48, exefs_raw);
+    const uint8_t upper_ctr0[8] = {0x01,0x02,0x03,0x04,0x00,0x00,0x00,0x01};
+    std::memcpy(fsh0 + 0x140, upper_ctr0, 8);
+
+    uint8_t* fsh1 = nca.data() + 0x600;
+    fsh1[2] = 0; // RomFS
+    fsh1[4] = 3; // CTR
+    std::memcpy(fsh1 + 0x08, "IVFC", 4);
+    wr64(fsh1 + 0x90, 0);
+    wr64(fsh1 + 0x98, romfs_raw);
+    const uint8_t upper_ctr1[8] = {0x05,0x06,0x07,0x08,0x00,0x00,0x00,0x02};
+    std::memcpy(fsh1 + 0x140, upper_ctr1, 8);
+
+    auto enc_sec = [&](std::vector<uint8_t>& buf, uint64_t base, const uint8_t uctr[8]) {
+        uint8_t iv[16]{};
+        for (int i = 0; i < 8; ++i) iv[i] = uctr[7 - i];
+        const uint64_t blk = base >> 4;
+        for (int i = 0; i < 8; ++i) iv[8 + i] = uint8_t(blk >> (56 - i * 8));
+        aes128_ctr_crypt(body_key, iv, buf.data(), buf.size());
+        std::memcpy(nca.data() + base, buf.data(), buf.size());
+    };
+    enc_sec(exefs, sec0_base, upper_ctr0);
+    enc_sec(romfs, sec1_base, upper_ctr1);
+    aes128_xts_encrypt(header_key, 0, nca.data(), 0xC00);
+    return nca;
+}
+#endif
+
 std::vector<uint8_t> wrap_hfs0(const std::string& name, const std::vector<uint8_t>& blob) {
     size_t str_sz = (name.size() + 1 + 15) & ~size_t(15);
     std::vector<uint8_t> out(0x10 + 0x40 + str_sz + blob.size(), 0);
@@ -434,6 +526,92 @@ int main(int argc, char** argv) {
         assert(!extract_aoc_for_layered(Input(root / "dlc.nsz"), keys, root / "aoc2", app, index, nullptr, aerr, 1024));
         assert(!fs::exists(root / "aoc2" / "0002"));
     }
+
+#ifdef NX2_PC_TOOL
+    // 9) Multi-program Switch 1 NSP (PC Prep): .cnmt.xml ordering, distinct title_ids, targeted extraction
+    {
+        const uint64_t coll_tid = 0x0100998877660000ull;
+        const std::vector<uint8_t> main0 = {'P','R','O','G','0','_','M','A','I','N'};
+        const std::vector<uint8_t> main1 = {'P','R','O','G','1','_','M','A','I','N','_','E','X','T','R','A'};
+        std::vector<uint8_t> romfs0(0x300, 0x11);
+        wr64(romfs0.data(), 0x50);
+        std::vector<uint8_t> romfs1(0x900, 0x22);
+        wr64(romfs1.data(), 0x50);
+
+        const auto p0_nca = make_synthetic_program_nca(hkey, kak0, coll_tid, 0, main0, romfs0);
+        const auto p1_nca = make_synthetic_program_nca(hkey, kak0, coll_tid, 1, main1, romfs1);
+        const auto c0_nca = make_synthetic_control_nca(hkey, kak0, coll_tid, "Synthetic Collection Alpha", "1.0.0");
+        const auto c1_nca = make_synthetic_control_nca(hkey, kak0, coll_tid, "Synthetic Collection Beta", "2.0.0");
+
+        const std::string cnmt_xml =
+            "<ContentMeta>"
+            "<Content><Type>Program</Type><Id>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</Id></Content>"
+            "<Content><Type>Control</Type><Id>bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</Id></Content>"
+            "<Content><Type>Program</Type><Id>cccccccccccccccccccccccccccccccc</Id></Content>"
+            "<Content><Type>Control</Type><Id>dddddddddddddddddddddddddddddddd</Id></Content>"
+            "</ContentMeta>";
+        const std::vector<uint8_t> xml_bytes(cnmt_xml.begin(), cnmt_xml.end());
+
+        // Put Program 1 (larger) before Program 0 in the NSP to verify .cnmt.xml ordering + targeted selection
+        const auto multi_nsp = wrap_pfs0_many({
+            {"cccccccccccccccccccccccccccccccc.nca", p1_nca},
+            {"dddddddddddddddddddddddddddddddd.nca", c1_nca},
+            {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.nca", p0_nca},
+            {"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.nca", c0_nca},
+            {"00000000000000000000000000000000.cnmt.xml", xml_bytes},
+        });
+        const fs::path multi_path = root / "multi_collection.nsp";
+        write_bytes(multi_path, multi_nsp.data(), multi_nsp.size());
+
+        std::vector<Sw1ProgramEntry> progs;
+        assert(list_sw1_programs(Input(multi_path), keys, progs, err));
+        assert(progs.size() == 2);
+        assert(progs[0].nca_name == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.nca");
+        assert(progs[0].title_id == coll_tid);
+        assert(progs[0].title == "Synthetic Collection Alpha");
+        assert(progs[0].version == "1.0.0");
+        assert(progs[0].icon.size() == 128);
+        assert(progs[1].nca_name == "cccccccccccccccccccccccccccccccc.nca");
+        assert(progs[1].title_id == coll_tid + 1);
+        assert(progs[1].title == "Synthetic Collection Beta");
+        assert(progs[1].version == "2.0.0");
+        assert(progs[1].icon.size() == 128);
+
+        set_host_large_file_support(true);
+        // Extract smaller Program 0 explicitly
+        set_host_target_program_nca(progs[0].nca_name, progs[0].title_id, progs[0].title,
+                                    progs[0].publisher, progs[0].version, progs[0].icon);
+        Sw1ExtractInfo ei0;
+        const fs::path out0 = root / "multi_out_0";
+        assert(extract_sw1_for_layered(Input(multi_path), keys, out0, ei0, nullptr, err, nullptr, true));
+        assert(ei0.title_id == coll_tid && ei0.title == "Synthetic Collection Alpha" && ei0.version == "1.0.0");
+        {
+            std::ifstream f(out0 / "exefs" / "main", std::ios::binary);
+            std::vector<uint8_t> got((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            assert(got == main0);
+            std::ifstream rf(out0 / "romfs.bin", std::ios::binary);
+            std::vector<uint8_t> rgot((std::istreambuf_iterator<char>(rf)), std::istreambuf_iterator<char>());
+            assert(rgot == romfs0);
+        }
+
+        // Extract Program 1 explicitly
+        set_host_target_program_nca(progs[1].nca_name, progs[1].title_id, progs[1].title,
+                                    progs[1].publisher, progs[1].version, progs[1].icon);
+        Sw1ExtractInfo ei1;
+        const fs::path out1 = root / "multi_out_1";
+        assert(extract_sw1_for_layered(Input(multi_path), keys, out1, ei1, nullptr, err, nullptr, true));
+        assert(ei1.title_id == coll_tid + 1 && ei1.title == "Synthetic Collection Beta" && ei1.version == "2.0.0");
+        {
+            std::ifstream f(out1 / "exefs" / "main", std::ios::binary);
+            std::vector<uint8_t> got((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            assert(got == main1);
+            std::ifstream rf(out1 / "romfs.bin", std::ios::binary);
+            std::vector<uint8_t> rgot((std::istreambuf_iterator<char>(rf)), std::istreambuf_iterator<char>());
+            assert(rgot == romfs1);
+        }
+        clear_host_target_program_nca();
+    }
+#endif
 
     std::cout << "PASS: AES-128 NIST vector, prod.keys, single/split NSP, XCI, Control NCA NACP+icon, Switch 1/2 classification, FAT32 romfs.bin parts, DLC parts, compressed RomFS level\n";
     return 0;
