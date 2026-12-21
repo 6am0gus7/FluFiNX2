@@ -140,3 +140,10 @@ Candidata 0.0.15 enviada separadamente e conferida por leitura de volta; a 0.0.1
 A 0.0.15 Sync Test iniciou Zelda em aproximadamente 30 segundos, com áudio; completou cutscene/loading e avançou normalmente no console, usando Split Fiction como host e perfil Automático. Salvar/carregar do Zelda não foram validados separadamente. Pokopia e Elliot tiveram recuperação de abertura confirmada na 0.0.14 com o conserto gráfico.
 
 A 0.0.16 consolida essas mesmas correções, com nome normal N Launcher e número maior para atualizar as versões de teste pelo updater. Não é atualização integral do loader para 0.1.7 nem do kaiHEN. Mantém o snapshot fixado, o backport PR44 e o backend split/cache próprios. Sem mudanças adicionais na política de memória ou no tratamento de saves. Builds diagnósticas ficam fora da release. Validar CI, feed público e assets antes de declarar publicação concluída.
+
+## Modo USB (MTP) padrão — somente USB
+
+- Origem fixada em `config/mtp.json` (commit `764b043cab02f1d44faa4515d0ae3ad1c309a075` de `Sank-kab/Kai-MTP`, licença ISC preservada em `third_party/kai-mtp/LICENSE` e incluída em `tools/package_release.py`).
+- Escopo restrito a **MTP 1.1 padrão + extensões Android de edição parcial** sobre USB 1.1/2.0/3.0 (`usb:ds`) com I/O nativo `FsFile` em `src/mtp/`. Sem servidor HTTP/rede, sem `nifm`/`socket`, sem `ringio` e sem opcodes proprietários Turbo (`0x9F01..0x9F0A`).
+- Interface: atalho `ZL` na biblioteca abre `Screen::Mtp` com telemetria de conexão USB, arquivo atual, barra de progresso, velocidade (MiB/s), totais da sessão, espaço livre no SD e log recente; `B` sinaliza parada do worker, aguarda `threadWaitForExit`/`threadClose`, executa `mtp_exit()` + `tp_exit()` (`usbDsExit`) e recarrega a biblioteca (`scan()`).
+- Validação: 1.202 verificações por modo (`mps=512` e `mps=1024`) com ASan/UBSan + `gui_test` + prévia visual + build Switch 2 verificado (`OUN0 platform=2 version=1`, `libounce_core`) + **validado no hardware real (Switch 2)** a partir do build `feat/usb-mtp` (`3aa9151`).

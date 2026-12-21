@@ -51,6 +51,9 @@ jobs:
           build/sw1-container-test "$(mktemp -d)"
           gcc -std=gnu11 -O2 -Wall -Wextra -Werror -no-pie -pthread -Itests/standin_mock tests/test_standin.c -o build/standin-test
           build/standin-test
+          gcc -std=gnu11 -O2 -Wall -Wextra -Werror -pthread -Isrc/mtp src/mtp/dataset.c src/mtp/objdb.c src/mtp/shared_file.c src/mtp/status.c src/mtp/mtp.c tests/mtp/host_transport.c tests/mtp/host_main.c -o build/mtp-host-test
+          python3 tests/mtp/test_mtp.py build/mtp-host-test 512
+          python3 tests/mtp/test_mtp.py build/mtp-host-test 1024
           python3 -m pip install -r requirements-build.txt
           python3 tools/build_gui.py --preview --compiler g++
   switch2:

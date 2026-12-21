@@ -54,6 +54,7 @@ The application interface supports **Português**, **English**, and **Español**
 | **A — Play** | Verify and prepare the required data, then start the generic loader. |
 | **Y — Options** | Open per-game memory/GPU settings (Switch 2 NUP), toggle **Direct loader ↔ LayeredFS**, manage **Mods** (`romfs/` + `exefs/*.ips`/`*.ips32`), choose the LayeredFS donor host & `Stand-in` mode (Switch 1), prepare without launching, inspect a file or view logs. |
 | **X — Refresh** | Refresh the library. |
+| **ZL — USB (MTP)** | Open the USB-only standard MTP mode to transfer files between your PC and SD card over USB-C (no network). Press **B** to stop and refresh the library. |
 | **L — App settings** | Toggle startup update checks, switch language (Português / English / Español), or opt into the **Test (Beta)** update channel. |
 | **R — Updates** | Check for and install public N Launcher releases. |
 | **+ — Exit** | Exit to hbmenu. |
@@ -142,6 +143,7 @@ Maintained by **David Kalil Braga ([@davidkalil10](https://github.com/davidkalil
 - [a55uka/nup](https://github.com/a55uka/nup): NUP format.
 - [kaiHEN](https://github.com/ouncebrew/kaihen), [ounce-devkit](https://github.com/ouncebrew/ounce-devkit), [libounce](https://github.com/ouncebrew/libounce) and devkitPro: homebrew environment, loader, SDK, allocators and tools. HTTPS uses the console's native TLS service.
 - [Zstandard](https://github.com/facebook/zstd): decoder 1.5.7, BSD-3-Clause.
+- [Kai-MTP](https://github.com/Sank-kab/Kai-MTP) / OunceMTP: USB-only standard MTP 1.1 responder, Switch 2 `usb:ds` transport, and native `FsFile` SD I/O backend (ISC license, pinned in `config/mtp.json`, notice preserved in `third_party/kai-mtp/LICENSE`). Network, hybrid, and vendor Turbo opcodes are not included.
 - [Noto Sans](https://github.com/google/fonts/tree/main/ofl/notosans): font, SIL Open Font License 1.1. Pillow is a build-only dependency.
 - Community contributors: special thanks to **[@chinchila](https://github.com/chinchila)** (FAT32 split `romfs.bin` support in PR #18, Linux/WSL build script, and *Kirby and the Forgotten Land SW2* validation in #17), **Kupie** (*Hyrule Warriors: Age of Imprisonment* startup memory pool analysis in `nx2-flow #46`), and everyone reporting issues and testing games on real Switch 2 hardware.
 - Eden-NX2 and David's earlier ports: toolchain and lifecycle references; no Eden emulation code was copied.

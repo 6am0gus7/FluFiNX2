@@ -57,5 +57,12 @@ int main(int argc,char** argv){
     assert(!Flow::Exists(games[0].Folder()+"/debug"));
     keys={};keys.y=true;enabled.update(keys);for(int i=0;i<8;++i){keys={};keys.down=true;enabled.update(keys);}keys={};keys.a=true;enabled.update(keys);assert(Flow::Exists(games[0].Folder()+"/debug"));
     keys={};keys.a=true;enabled.update(keys);assert(!Flow::Exists(games[0].Folder()+"/debug"));keys={};keys.b=true;enabled.update(keys);
-    std::cout<<"PASS: six synthetic titles, split metadata, accents, actions, busy cancellation, profile persistence, startup-check policy, language toggle, preferences and update confirmation\n";
+    keys={};keys.zl=true;assert(enabled.update(keys).action==nlauncher::Action::StartMtp);
+    nlauncher::MtpView mtp{};mtp.state=nlauncher::MtpView::State::WaitingCable;
+    enabled.open_mtp(mtp);assert(enabled.in_mtp()&&!enabled.in_library()&&!enabled.mtp_stopping_requested());
+    keys={};keys.a=true;assert(enabled.update(keys).action==nlauncher::Action::None);
+    keys={};keys.b=true;assert(enabled.update(keys).action==nlauncher::Action::StopMtp);assert(enabled.mtp_stopping_requested());
+    assert(enabled.update(keys).action==nlauncher::Action::None);
+    enabled.close_mtp();assert(enabled.in_library()&&!enabled.in_mtp()&&!enabled.mtp_stopping_requested());
+    std::cout<<"PASS: six synthetic titles, split metadata, accents, actions, busy cancellation, profile persistence, startup-check policy, language toggle, preferences, MTP screen and update confirmation\n";
 }

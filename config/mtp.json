@@ -1,0 +1,8 @@
+{
+  "name": "Kai-MTP (OunceMTP USB MTP core)",
+  "upstream": "https://github.com/Sank-kab/Kai-MTP",
+  "commit": "764b043cab02f1d44faa4515d0ae3ad1c309a075",
+  "license": "ISC",
+  "notice": "third_party/kai-mtp/LICENSE",
+  "notes": "USB-only standard MTP 1.1 responder + Android partial edit extensions + Switch 2 usb:ds SuperSpeed transport and native FsFile I/O adapted into src/mtp/. Network server, ringio, UI, and vendor Turbo opcodes (0x9F01..0x9F0A) were intentionally omitted."
+}
