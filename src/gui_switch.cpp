@@ -113,10 +113,20 @@ struct MtpSession {
     Thread thread{};
     volatile int stop{};
     std::atomic<bool> done{};
+    bool background{};
+    bool was_connected{};
+    bool auto_closing{};
+    uint64_t disconnected_since_ms{};
     uint64_t sd_free{};
     uint64_t sd_total{};
     uint64_t sd_checked_ms{};
 };
+bool usb_vbus_present(bool psm_ok){
+    if(!psm_ok)return false;
+    PsmChargerType ct=PsmChargerType_Unconnected;
+    if(R_FAILED(psmGetChargerType(&ct)))return false;
+    return ct!=PsmChargerType_Unconnected;
+}
 void refresh_mtp_sd(MtpSession& sess,bool force){
     const uint64_t now=mtp_status_now_ms();
     if(!force&&sess.sd_checked_ms&&now-sess.sd_checked_ms<3000)return;
@@ -406,8 +416,10 @@ bool present(Framebuffer& fb,SwitchFrontend::Ui::Canvas& c){
 int main(int argc,char** argv){
     using namespace nlauncher;
     padConfigureInput(1,HidNpadStyleSet_NpadStandard);PadState pad;padInitializeDefault(&pad);
-    Framebuffer fb{};if(R_FAILED(framebufferCreate(&fb,nwindowGetDefault(),1280,720,PIXEL_FORMAT_RGBA_8888,2)))return 1;framebufferMakeLinear(&fb);
+    const bool psm_ok=R_SUCCEEDED(psmInitialize());
+    Framebuffer fb{};if(R_FAILED(framebufferCreate(&fb,nwindowGetDefault(),1280,720,PIXEL_FORMAT_RGBA_8888,2))){if(psm_ok)psmExit();return 1;}framebufferMakeLinear(&fb);
     Flow::SetCardRoot("sdmc:");auto canvas=std::make_unique<SwitchFrontend::Ui::Canvas>();Menu menu;std::unique_ptr<Job> job;std::unique_ptr<MtpSession> mtp;
+    bool mtp_dismissed_until_unplug=false,mtp_bg_failed=false,prev_auto_mtp=true;
     std::string menu_path=argc>0&&argv&&argv[0]?argv[0]:Flow::OnCard(Flow::kMenuNro);
     bool startup_error=false;
     try{
@@ -416,6 +428,7 @@ int main(int argc,char** argv){
         nx2link::confirm_update(std::filesystem::u8path(menu_path),NX2LINK_VERSION);
         if(lfs_in_place()){char rmsg[512]{};lfs_put_back(rmsg,sizeof rmsg);}
         menu.start();
+        prev_auto_mtp=menu.auto_mtp_enabled();
     }
     catch(const std::exception& e){startup_error=true;menu.report(nx2link::tr("Dados preservados","Data preserved","Datos preservados"),std::string(e.what())+nx2link::tr(". Feche o aplicativo para organizar as pastas.",". Close the app to organize the folders.",". Cierra la aplicación para organizar las carpetas."));}
     nx2link::UpdateManifest pending_update;
@@ -529,7 +542,7 @@ int main(int argc,char** argv){
                     }
                     char lmsg[512]{};
                     const int lrc=lfs_launch(&lg,lmsg,sizeof lmsg);
-                    if(lrc==0){framebufferClose(&fb);svcExitProcess();}
+                    if(lrc==0){if(psm_ok)psmExit();framebufferClose(&fb);svcExitProcess();}
                     job->success=false;
                     job->result=lmsg[0]?std::string(lmsg):std::string(menu.tr("Não foi possível iniciar via LayeredFS.","Could not launch via LayeredFS.","No se pudo iniciar con LayeredFS."));
                 }
@@ -541,37 +554,114 @@ int main(int argc,char** argv){
                 job.reset();completed_job=true;
             }else{std::lock_guard<std::mutex> guard(job->lock);menu.report(job->request.action==Action::CheckUpdate||job->request.action==Action::InstallUpdate?menu.tr("Atualizações","Updates","Actualizaciones"):menu.tr("Preparando e verificando","Preparing and verifying","Preparando y verificando"),job->message,true,job->fraction.load());}
         }
-        if(mtp){
-            menu.update_mtp(build_mtp_view(*mtp));
-            if(menu.mtp_stopping_requested()&&mtp->done.load()){
-                threadWaitForExit(&mtp->thread);threadClose(&mtp->thread);
+        auto stop_mtp_sync=[&]{
+            if(!mtp)return;
+            mtp->stop=1;
+            threadWaitForExit(&mtp->thread);threadClose(&mtp->thread);
+            const bool was_fg=!mtp->background;
+            mtp.reset();
+            if(was_fg&&menu.in_mtp())menu.close_mtp();
+        };
+        auto start_mtp=[&](bool background)->bool{
+            if(job||mtp)return false;
+            mtp=std::make_unique<MtpSession>();
+            mtp->background=background;
+            mtp_status_init();
+            if(!background)refresh_mtp_sd(*mtp,true);
+            auto rc=threadCreate(&mtp->thread,mtp_worker,mtp.get(),nullptr,0x40000,0x2c,-2);
+            if(R_SUCCEEDED(rc)){rc=threadStart(&mtp->thread);if(R_FAILED(rc))threadClose(&mtp->thread);}
+            if(R_FAILED(rc)){
                 mtp.reset();
-                menu.close_mtp();
-                completed_job=true;
+                if(!background)menu.report(menu.tr("Não foi possível iniciar MTP","Could not start MTP","No se pudo iniciar MTP"),menu.tr("Não foi possível criar a thread USB MTP.","Could not create the USB MTP thread.","No se pudo crear el hilo USB MTP."));
+                return false;
+            }
+            if(!background)menu.open_mtp(build_mtp_view(*mtp));
+            return true;
+        };
+        const bool docked=appletGetOperationMode()==AppletOperationMode_Console;
+        if(docked){
+            mtp_dismissed_until_unplug=false;
+            mtp_bg_failed=false;
+        }else if(mtp_dismissed_until_unplug&&psm_ok&&!usb_vbus_present(psm_ok)){
+            mtp_dismissed_until_unplug=false;
+        }
+        if(menu.auto_mtp_enabled()!=prev_auto_mtp){
+            prev_auto_mtp=menu.auto_mtp_enabled();
+            if(prev_auto_mtp){mtp_dismissed_until_unplug=false;mtp_bg_failed=false;}
+        }
+        if(mtp){
+            if(mtp->background){
+                mtp_status_t st{};
+                mtp_status_snapshot(&st);
+                const bool connected=st.state==MTP_ST_CONNECTED||st.state==MTP_ST_SESSION||st.state==MTP_ST_TRANSFER;
+                if(connected&&!mtp->auto_closing&&!docked&&menu.in_library()&&!job){
+                    mtp->background=false;
+                    mtp->was_connected=true;
+                    mtp->disconnected_since_ms=0;
+                    refresh_mtp_sd(*mtp,true);
+                    menu.open_mtp(build_mtp_view(*mtp));
+                    completed_job=true;
+                }else{
+                    if(docked||!menu.auto_mtp_enabled()||!menu.in_library()||job)mtp->stop=1;
+                    if(mtp->done.load()){
+                        if(st.state==MTP_ST_ERROR&&!mtp->stop)mtp_bg_failed=true;
+                        threadWaitForExit(&mtp->thread);threadClose(&mtp->thread);
+                        mtp.reset();
+                    }
+                }
+            }else{
+                auto view=build_mtp_view(*mtp);
+                menu.update_mtp(view);
+                const bool connected=view.state==MtpView::State::Connected||view.state==MtpView::State::Session||view.state==MtpView::State::Transfer;
+                if(connected){
+                    mtp->was_connected=true;
+                    mtp->disconnected_since_ms=0;
+                }else if(mtp->was_connected&&view.state==MtpView::State::WaitingCable&&!mtp->auto_closing&&!menu.mtp_stopping_requested()){
+                    if(psm_ok&&!usb_vbus_present(psm_ok)){
+                        mtp->stop=1;
+                        mtp->auto_closing=true;
+                    }else{
+                        const uint64_t now=mtp_status_now_ms();
+                        if(mtp->disconnected_since_ms==0)mtp->disconnected_since_ms=now;
+                        else if(now-mtp->disconnected_since_ms>=1200){
+                            mtp->stop=1;
+                            mtp->auto_closing=true;
+                        }
+                    }
+                }else{
+                    mtp->disconnected_since_ms=0;
+                }
+                if((menu.mtp_stopping_requested()||mtp->auto_closing)&&mtp->done.load()){
+                    threadWaitForExit(&mtp->thread);threadClose(&mtp->thread);
+                    mtp.reset();
+                    menu.close_mtp();
+                    completed_job=true;
+                }
             }
         }
         if(leave)break;
         // A newly displayed update prompt requires a fresh confirmation press.
         if(completed_job)k={};
-        auto req=menu.update(k);bool automatic_request=menu.begin_startup_check(req.action,bool(job)||bool(mtp));
+        auto req=menu.update(k);bool automatic_request=menu.begin_startup_check(req.action,bool(job)||(mtp&&!mtp->background));
         if(automatic_request)req.action=Action::CheckUpdate;
         if(req.action==Action::Exit)break;
         if(req.action==Action::StartMtp){
-            if(!job&&!mtp){
-                mtp=std::make_unique<MtpSession>();
-                mtp_status_init();
-                refresh_mtp_sd(*mtp,true);
-                auto rc=threadCreate(&mtp->thread,mtp_worker,mtp.get(),nullptr,0x40000,0x2c,-2);
-                if(R_SUCCEEDED(rc)){rc=threadStart(&mtp->thread);if(R_FAILED(rc))threadClose(&mtp->thread);}
-                if(R_FAILED(rc)){
-                    mtp.reset();
-                    menu.report(menu.tr("Não foi possível iniciar MTP","Could not start MTP","No se pudo iniciar MTP"),menu.tr("Não foi possível criar a thread USB MTP.","Could not create the USB MTP thread.","No se pudo crear el hilo USB MTP."));
-                }else{
+            if(!job){
+                mtp_dismissed_until_unplug=false;
+                mtp_bg_failed=false;
+                if(mtp&&mtp->background&&!mtp->stop){
+                    mtp->background=false;
+                    mtp->auto_closing=false;
+                    refresh_mtp_sd(*mtp,true);
                     menu.open_mtp(build_mtp_view(*mtp));
+                }else{
+                    if(mtp)stop_mtp_sync();
+                    start_mtp(false);
                 }
             }
         }else if(req.action==Action::StopMtp){
             if(mtp){
+                if(mtp->was_connected||usb_vbus_present(psm_ok))mtp_dismissed_until_unplug=true;
                 mtp->stop=1;
                 if(mtp->done.load()){
                     threadWaitForExit(&mtp->thread);threadClose(&mtp->thread);
@@ -582,6 +672,7 @@ int main(int argc,char** argv){
                 menu.close_mtp();
             }
         }else if(req.action==Action::Restart){
+            stop_mtp_sync();
             const std::string args="\""+menu_path+"\"";
             if(R_SUCCEEDED(envSetNextLoad(menu_path.c_str(),args.c_str()))){leave=true;break;}
             menu.offer_restart();
@@ -611,11 +702,15 @@ int main(int argc,char** argv){
         }else if(req.action==Action::Launch&&!begin_launch_trace(Flow::OnCard(req.path))){
             menu.report(menu.tr("Não foi possível iniciar","Could not start","No se pudo iniciar"),menu.tr("Não foi possível preservar o registro de abertura no SD. Confira o espaço livre e os arquivos de logs.","Could not write the launch trace to the SD card. Check free space and log files.","No se pudo guardar el registro de inicio en la SD. Comprueba el espacio libre y los archivos de registro."));
         }else if(req.action!=Action::None){
+            stop_mtp_sync();
             job=std::make_unique<Job>();job->request=req;job->automatic=automatic_request;job->lang=menu.language();job->beta=menu.beta_channel();job->executable=std::filesystem::u8path(menu_path);if(req.action==Action::InstallUpdate)job->manifest=pending_update;
             auto rc=threadCreate(&job->thread,work,job.get(),nullptr,0x40000,0x2c,-2);
             if(R_SUCCEEDED(rc)){rc=threadStart(&job->thread);if(R_FAILED(rc))threadClose(&job->thread);}
             if(R_FAILED(rc)){job.reset();if(automatic_request)menu.finish_auto_check(true);else menu.report(menu.tr("Não foi possível iniciar","Could not start","No se pudo iniciar"),menu.tr("A operação não começou. Seus arquivos não foram alterados.","The operation did not start. Your files were not modified.","La operación no comenzó. Tus archivos no se modificaron."));}
             else menu.report(automatic_request?menu.tr("Verificando atualizações ao abrir","Checking for updates on startup","Comprobando actualizaciones al abrir"):menu.tr("Iniciando verificação","Starting verification","Iniciando verificación"),menu.tr("Aguarde…","Please wait…","Espera…"),true);
+        }
+        if(!job&&!mtp&&!leave&&!docked&&!mtp_bg_failed&&!mtp_dismissed_until_unplug&&menu.auto_mtp_enabled()&&menu.in_library()){
+            start_mtp(true);
         }
         menu.draw(*canvas);if(!present(fb,*canvas))break;
     }
@@ -623,5 +718,6 @@ int main(int argc,char** argv){
     if(mtp){mtp->stop=1;threadWaitForExit(&mtp->thread);threadClose(&mtp->thread);mtp.reset();}
     if(job){job->cancel.store(true);threadWaitForExit(&job->thread);threadClose(&job->thread);}
     if(leave)launch_trace("frontend.exit.for.next_app");
+    if(psm_ok)psmExit();
     framebufferClose(&fb);return 0;
 }

@@ -54,7 +54,7 @@ The application interface supports **Português**, **English**, and **Español**
 | **A — Play** | Verify and prepare the required data, then start the generic loader. |
 | **Y — Options** | Open per-game memory/GPU settings (Switch 2 NUP), toggle **Direct loader ↔ LayeredFS**, manage **Mods** (`romfs/` + `exefs/*.ips`/`*.ips32`), choose the LayeredFS donor host & `Stand-in` mode (Switch 1), prepare without launching, inspect a file or view logs. |
 | **X — Refresh** | Refresh the library. |
-| **ZL — USB (MTP)** | Open the USB-only standard MTP mode to transfer files between your PC and SD card over USB-C (no network). Press **B** to stop and refresh the library. |
+| **ZL — USB (MTP)** | Open the USB-only standard MTP mode to transfer files between your PC and SD card over USB-C (no network). Also opens automatically when connecting a PC data cable outside the dock (toggleable in **L — App settings**), and closes automatically on cable unplug or **B**. |
 | **L — App settings** | Toggle startup update checks, switch language (Português / English / Español), or opt into the **Test (Beta)** update channel. |
 | **R — Updates** | Check for and install public N Launcher releases. |
 | **+ — Exit** | Exit to hbmenu. |
