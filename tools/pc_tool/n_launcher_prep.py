@@ -20,7 +20,7 @@ import sys
 import tempfile
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 # Support PySide6 (preferred) or PyQt6 seamlessly
 try:
@@ -124,6 +124,21 @@ STRINGS: dict[str, dict[str, str]] = {
         "inst_confirm_body": "¿Eliminar «{title}» ({size}) de la Switch?\n\nSe eliminarán:\n{del_list}\n\n{save_note}",
         "inst_confirm_saves_kept": "✓ Partidas guardadas que se conservarán intactas:\n{save_list}",
         "inst_confirm_no_saves": "✓ Las partidas guardadas nunca se modifican ni eliminan.",
+        "edit_btn": "Editar",
+        "edit_dialog_title": "Editar título y carátula",
+        "edit_title_label": "Título en N Launcher:",
+        "edit_title_direct_note": "En Carga directa (.nup), N Launcher lee el título del archivo; aquí puedes cambiar la carátula.",
+        "edit_cover_label": "Carátula (256×256 JPEG):",
+        "edit_choose_cover": "Elegir imagen…",
+        "edit_reset_cover": "Restaurar original",
+        "edit_cover_filter": "Imágenes (*.png *.jpg *.jpeg *.webp *.bmp)",
+        "edit_save": "Guardar",
+        "edit_cancel": "Cancelar",
+        "edit_saving": "Guardando metadatos de {title}…",
+        "edit_saved_msg": "Título y carátula actualizados en la Switch.",
+        "edit_cover_invalid": "No se pudo leer la imagen seleccionada.",
+        "edit_icon_tooltip": "Clic para cambiar título y carátula",
+        "edit_drop_hint": "Puedes elegir o arrastrar una imagen (.png / .jpg / .webp)",
     },
     "en": {
         "app_title": "N Launcher · PC Prep",
@@ -203,6 +218,21 @@ STRINGS: dict[str, dict[str, str]] = {
         "inst_confirm_body": "Delete “{title}” ({size}) from the Switch?\n\nWill be removed:\n{del_list}\n\n{save_note}",
         "inst_confirm_saves_kept": "✓ Saved data preserved untouched:\n{save_list}",
         "inst_confirm_no_saves": "✓ Saved data is never modified or deleted.",
+        "edit_btn": "Edit",
+        "edit_dialog_title": "Edit title & cover art",
+        "edit_title_label": "Title in N Launcher:",
+        "edit_title_direct_note": "For Direct Load (.nup), N Launcher reads the title from the archive; you can still customize its cover art here.",
+        "edit_cover_label": "Cover art (256×256 JPEG):",
+        "edit_choose_cover": "Choose image…",
+        "edit_reset_cover": "Restore original",
+        "edit_cover_filter": "Images (*.png *.jpg *.jpeg *.webp *.bmp)",
+        "edit_save": "Save",
+        "edit_cancel": "Cancel",
+        "edit_saving": "Saving metadata for {title}…",
+        "edit_saved_msg": "Title and cover art updated on Switch.",
+        "edit_cover_invalid": "Could not load the selected image.",
+        "edit_icon_tooltip": "Click to edit title and cover art",
+        "edit_drop_hint": "Choose or drag an image (.png / .jpg / .webp)",
     },
     "pt": {
         "app_title": "N Launcher · PC Prep",
@@ -282,6 +312,21 @@ STRINGS: dict[str, dict[str, str]] = {
         "inst_confirm_body": "Excluir “{title}” ({size}) do Switch?\n\nSerá removido:\n{del_list}\n\n{save_note}",
         "inst_confirm_saves_kept": "✓ Saves preservados intactos:\n{save_list}",
         "inst_confirm_no_saves": "✓ Os saves nunca são modificados ou excluídos.",
+        "edit_btn": "Editar",
+        "edit_dialog_title": "Editar título e capa",
+        "edit_title_label": "Título no N Launcher:",
+        "edit_title_direct_note": "No Loader direto (.nup), o N Launcher lê o título do arquivo; você ainda pode trocar a capa aqui.",
+        "edit_cover_label": "Capa (256×256 JPEG):",
+        "edit_choose_cover": "Escolher imagem…",
+        "edit_reset_cover": "Restaurar original",
+        "edit_cover_filter": "Imagens (*.png *.jpg *.jpeg *.webp *.bmp)",
+        "edit_save": "Salvar",
+        "edit_cancel": "Cancelar",
+        "edit_saving": "Salvando metadados de {title}…",
+        "edit_saved_msg": "Título e capa atualizados no Switch.",
+        "edit_cover_invalid": "Não foi possível abrir a imagem selecionada.",
+        "edit_icon_tooltip": "Clique para editar título e capa",
+        "edit_drop_hint": "Escolha ou arraste uma imagem (.png / .jpg / .webp)",
     },
 }
 
@@ -299,6 +344,7 @@ _BACKEND_PHRASES: list[tuple[str, str, str]] = [
     ("Extraindo ExeFS (Update)", "Extracting ExeFS (Update)", "Extrayendo ExeFS (actualización)"),
     ("Extraindo ExeFS (", "Extracting ExeFS (", "Extrayendo ExeFS ("),
     ("Extraindo ExeFS", "Extracting ExeFS", "Extrayendo ExeFS"),
+    ("Extraindo overlay compartilhado do Program 0", "Extracting shared Program 0 overlay", "Extrayendo overlay compartido de Program 0"),
     ("Descomprimindo Base (NSZ)", "Decompressing Base (NSZ)", "Descomprimiendo base (NSZ)"),
     ("Descomprimindo Update (NSZ)", "Decompressing Update (NSZ)", "Descomprimiendo actualización (NSZ)"),
     ("Descomprimindo NSZ", "Decompressing NSZ", "Descomprimiendo NSZ"),
@@ -504,6 +550,8 @@ class QueueItem:
     path: pathlib.Path
     info: dict[str, Any] = field(default_factory=dict)
     icon_path: pathlib.Path | None = None
+    custom_title: str = ""
+    custom_icon_path: pathlib.Path | None = None
     mode_override: str = "auto"  # "auto" | "direct" | "layeredfs"
     program_nca: str = ""        # non-empty when targeting a sub-program of a multi-program NSP
     program_index: int = -1
@@ -519,6 +567,126 @@ class QueueItem:
         if self.mode_override != "auto":
             return self.mode_override
         return str(self.info.get("recommended_mode", "direct"))
+
+    def effective_title(self) -> str:
+        return self.custom_title or str(self.info.get("title") or self.path.name)
+
+    def effective_icon_path(self) -> pathlib.Path | None:
+        if self.custom_icon_path and self.custom_icon_path.is_file():
+            return self.custom_icon_path
+        return self.icon_path
+
+
+def prepare_cover_jpeg_from_image(img: QtGui.QImage, dst_path: pathlib.Path, size: int = 256) -> bool:
+    """Converts a QImage into a square 256x256 JPEG cover for N Launcher."""
+    if img.isNull():
+        return False
+    w, h = img.width(), img.height()
+    if w <= 0 or h <= 0:
+        return False
+    side = min(w, h)
+    if w != h:
+        x = (w - side) // 2
+        y = (h - side) // 2
+        img = img.copy(x, y, side, side)
+    if img.width() != size or img.height() != size:
+        img = img.scaled(
+            size,
+            size,
+            QtCore.Qt.AspectRatioMode.IgnoreAspectRatio,
+            QtCore.Qt.TransformationMode.SmoothTransformation,
+        )
+    if img.hasAlphaChannel():
+        canvas = QtGui.QImage(size, size, QtGui.QImage.Format.Format_RGB32)
+        canvas.fill(QtCore.Qt.GlobalColor.black)
+        painter = QtGui.QPainter(canvas)
+        painter.drawImage(0, 0, img)
+        painter.end()
+        img = canvas
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    return bool(img.save(str(dst_path), "JPG", 90))
+
+
+def prepare_cover_jpeg(src_path: pathlib.Path, dst_path: pathlib.Path, size: int = 256) -> bool:
+    """Converts any Qt-supported image file into a square 256x256 JPEG cover for N Launcher."""
+    return prepare_cover_jpeg_from_image(QtGui.QImage(str(src_path)), dst_path, size)
+
+
+def _extract_local_paths_from_mime(mime: QtCore.QMimeData | None) -> list[pathlib.Path]:
+    """Extracts local file paths from QMimeData across X11, Wayland (KDE/GNOME), Windows and macOS."""
+    if mime is None:
+        return []
+    out: list[pathlib.Path] = []
+    seen: set[str] = set()
+
+    def _add_url(u: QtCore.QUrl) -> None:
+        if u.isLocalFile():
+            local = u.toLocalFile()
+            if local and local not in seen:
+                seen.add(local)
+                out.append(pathlib.Path(local))
+
+    if mime.hasUrls():
+        for u in mime.urls():
+            _add_url(u)
+    if not out and mime.hasFormat("text/uri-list"):
+        raw = bytes(mime.data("text/uri-list")).decode("utf-8", errors="ignore")
+        for line in raw.splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            _add_url(QtCore.QUrl.fromEncoded(s.encode("utf-8")))
+    if not out and mime.hasText():
+        for line in mime.text().splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            if s.startswith("file://"):
+                _add_url(QtCore.QUrl.fromEncoded(s.encode("utf-8")))
+            else:
+                p = pathlib.Path(s)
+                if p.is_file() and str(p) not in seen:
+                    seen.add(str(p))
+                    out.append(p)
+    return out
+
+
+def _extract_qimage_from_mime(mime: QtCore.QMimeData | None) -> QtGui.QImage | None:
+    """Extracts an in-memory QImage from drag/clipboard MIME data (e.g. browser or image viewer drops)."""
+    if mime is None:
+        return None
+    if mime.hasImage():
+        data = mime.imageData()
+        if isinstance(data, QtGui.QImage) and not data.isNull():
+            return data
+        if isinstance(data, QtGui.QPixmap) and not data.isNull():
+            return data.toImage()
+    for fmt in mime.formats():
+        low = fmt.lower()
+        if low.startswith("image/"):
+            raw = bytes(mime.data(fmt))
+            if raw:
+                img = QtGui.QImage.fromData(raw)
+                if not img.isNull():
+                    return img
+    return None
+
+
+def _mime_has_cover_payload(mime: QtCore.QMimeData | None) -> bool:
+    if mime is None:
+        return False
+    if mime.hasUrls() or mime.hasImage() or mime.hasFormat("text/uri-list"):
+        return True
+    for fmt in mime.formats():
+        if fmt.lower().startswith("image/"):
+            return True
+    if mime.hasText():
+        txt = mime.text().strip()
+        if txt.startswith("file://"):
+            return True
+        if txt and len(txt) < 1024 and "\n" not in txt and pathlib.Path(txt).is_file():
+            return True
+    return False
 
 
 class InspectWorker(QtCore.QThread):
@@ -641,6 +809,10 @@ class InstallWorker(QtCore.QThread):
             cmd.extend(["--keys", self.keys])
         if item.program_nca:
             cmd.extend(["--program", item.program_nca])
+        if item.custom_title:
+            cmd.extend(["--title", item.custom_title])
+        if item.custom_icon_path and item.custom_icon_path.is_file():
+            cmd.extend(["--icon", str(item.custom_icon_path)])
         if item.update_path:
             cmd.extend(["--update", str(item.update_path)])
         for dlc in item.dlc_paths:
@@ -745,10 +917,11 @@ class InstallWorker(QtCore.QThread):
                         lambda: self._cancel,
                         self._mtp_proc,
                     )
-                    if item.icon_path and item.icon_path.is_file() and item.info.get("title_id"):
+                    eff_icon = item.effective_icon_path()
+                    if eff_icon and eff_icon.is_file() and item.info.get("title_id"):
                         try:
                             mtp_backend.upload_single_file_to_mtp(
-                                item.icon_path,
+                                eff_icon,
                                 self.sd_target,
                                 f"switch/n-launcher/cache/{item.info['title_id']}.jpg",
                                 lambda *_a: None,
@@ -852,6 +1025,283 @@ class UninstallWorker(QtCore.QThread):
             self.finished_uninstall.emit(False, str(exc), self.game)
 
 
+class MetadataUpdateWorker(QtCore.QThread):
+    finished_update = Signal(bool, str, object)  # ok, error_str, InstalledGame
+
+    def __init__(
+        self,
+        target: str,
+        game: sd_manager.InstalledGame,
+        cache_dir: pathlib.Path,
+        new_title: str | None,
+        new_icon_bytes: bytes | None,
+    ):
+        super().__init__()
+        self.target = target
+        self.game = game
+        self.cache_dir = cache_dir
+        self.new_title = new_title
+        self.new_icon_bytes = new_icon_bytes
+
+    def run(self) -> None:
+        try:
+            updated = sd_manager.update_installed_game_metadata(
+                self.target,
+                self.game,
+                self.cache_dir,
+                new_title=self.new_title,
+                new_icon_bytes=self.new_icon_bytes,
+            )
+            self.finished_update.emit(True, "", updated)
+        except Exception as exc:
+            self.finished_update.emit(False, str(exc), self.game)
+
+
+class CoverDropLabel(QtWidgets.QLabel):
+    """Dedicated cover preview drop target with drag-hover feedback (Wayland/X11/Windows/macOS)."""
+
+    mime_dropped = Signal(object)  # QMimeData
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None):
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+        self.setFixedSize(128, 128)
+        self.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self._set_dragging(False)
+
+    def _set_dragging(self, active: bool) -> None:
+        if active:
+            self.setStyleSheet(
+                "background-color:#1D3847; border:2px dashed #2EE6B8; border-radius:10px; "
+                "color:#2EE6B8; font-weight:800; font-size:32px;"
+            )
+        else:
+            self.setStyleSheet(
+                "background-color:#223244; border:1px solid #354B63; border-radius:10px; "
+                "color:#2EE6B8; font-weight:800; font-size:32px;"
+            )
+
+    def dragEnterEvent(self, event: QtGui.QDragEnterEvent) -> None:
+        if _mime_has_cover_payload(event.mimeData()):
+            event.acceptProposedAction()
+            self._set_dragging(True)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event: QtGui.QDragMoveEvent) -> None:
+        if _mime_has_cover_payload(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event: QtGui.QDragLeaveEvent) -> None:
+        self._set_dragging(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event: QtGui.QDropEvent) -> None:
+        self._set_dragging(False)
+        if _mime_has_cover_payload(event.mimeData()):
+            event.acceptProposedAction()
+            self.mime_dropped.emit(event.mimeData())
+        else:
+            event.ignore()
+
+
+class EditMetadataDialog(QtWidgets.QDialog):
+    """Dialog to edit a game's display title and 256x256 JPEG cover art."""
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget,
+        tr_fn: Callable[..., str],
+        current_title: str,
+        original_title: str,
+        current_icon: pathlib.Path | None,
+        original_icon: pathlib.Path | None,
+        allow_title_edit: bool,
+        icon_dir: pathlib.Path,
+    ):
+        super().__init__(parent)
+        self.tr_s = tr_fn
+        self.original_title = original_title
+        self.original_icon = original_icon
+        self.selected_icon: pathlib.Path | None = current_icon
+        self.icon_changed = False
+        self.allow_title_edit = allow_title_edit
+        self.icon_dir = icon_dir
+
+        self.setWindowTitle(self.tr_s("edit_dialog_title"))
+        self.setAcceptDrops(True)
+        self.setMinimumWidth(460)
+        self.setStyleSheet(
+            "QDialog { background-color:#131C26; color:#E8F0F7; }"
+            "QLabel { color:#E8F0F7; }"
+            "QLineEdit { background-color:#1B2735; color:#FFFFFF; border:1px solid #2F4359; border-radius:6px; padding:6px 10px; font-size:13px; }"
+            "QLineEdit:disabled { color:#8FA3B8; background-color:#16202B; }"
+            "QPushButton { background-color:#223244; color:#E8F0F7; border:1px solid #354B63; border-radius:6px; padding:6px 12px; font-weight:600; }"
+            "QPushButton:hover { background-color:#2B3F56; }"
+            "QPushButton#primaryBtn { background-color:#2EE6B8; color:#0E161E; border:none; }"
+            "QPushButton#primaryBtn:hover { background-color:#4BF0C7; }"
+        )
+
+        root = QtWidgets.QVBoxLayout(self)
+        root.setSpacing(12)
+        root.setContentsMargins(16, 16, 16, 16)
+
+        # Title section
+        root.addWidget(QtWidgets.QLabel(self.tr_s("edit_title_label")))
+        self.title_edit = QtWidgets.QLineEdit(current_title)
+        self.title_edit.setEnabled(allow_title_edit)
+        # Prevent QLineEdit from swallowing image file drops meant for the cover.
+        self.title_edit.setAcceptDrops(False)
+        root.addWidget(self.title_edit)
+        if not allow_title_edit:
+            note = QtWidgets.QLabel(self.tr_s("edit_title_direct_note"))
+            note.setWordWrap(True)
+            note.setStyleSheet("color:#8FA3B8; font-size:11px;")
+            root.addWidget(note)
+
+        # Cover art section
+        root.addWidget(QtWidgets.QLabel(self.tr_s("edit_cover_label")))
+        cov_row = QtWidgets.QHBoxLayout()
+        cov_row.setSpacing(14)
+
+        self.preview_lbl = CoverDropLabel()
+        self.preview_lbl.mime_dropped.connect(self._apply_mime_data)
+        cov_row.addWidget(self.preview_lbl)
+
+        cov_btns = QtWidgets.QVBoxLayout()
+        cov_btns.setSpacing(8)
+        choose_btn = QtWidgets.QPushButton(self.tr_s("edit_choose_cover"))
+        choose_btn.clicked.connect(self._choose_cover)
+        cov_btns.addWidget(choose_btn)
+
+        self.reset_btn = QtWidgets.QPushButton(self.tr_s("edit_reset_cover"))
+        self.reset_btn.clicked.connect(self._reset_cover)
+        cov_btns.addWidget(self.reset_btn)
+
+        hint = QtWidgets.QLabel(self.tr_s("edit_drop_hint"))
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#8FA3B8; font-size:11px;")
+        cov_btns.addWidget(hint)
+        cov_btns.addStretch(1)
+        cov_row.addLayout(cov_btns, 1)
+        root.addLayout(cov_row)
+
+        # Dialog action buttons
+        btn_row = QtWidgets.QHBoxLayout()
+        btn_row.addStretch(1)
+        cancel_btn = QtWidgets.QPushButton(self.tr_s("edit_cancel"))
+        cancel_btn.clicked.connect(self.reject)
+        btn_row.addWidget(cancel_btn)
+        save_btn = QtWidgets.QPushButton(self.tr_s("edit_save"))
+        save_btn.setObjectName("primaryBtn")
+        save_btn.setDefault(True)
+        save_btn.clicked.connect(self._on_save)
+        btn_row.addWidget(save_btn)
+        root.addLayout(btn_row)
+
+        self._refresh_preview()
+
+    def _refresh_preview(self) -> None:
+        if self.selected_icon and self.selected_icon.is_file():
+            pix = QtGui.QPixmap(str(self.selected_icon)).scaled(
+                128, 128, QtCore.Qt.AspectRatioMode.KeepAspectRatioByExpanding, QtCore.Qt.TransformationMode.SmoothTransformation
+            )
+            self.preview_lbl.setPixmap(pix)
+        else:
+            self.preview_lbl.setPixmap(QtGui.QPixmap())
+            self.preview_lbl.setText("N")
+        self.reset_btn.setEnabled(bool(self.original_icon and self.original_icon.is_file() and self.selected_icon != self.original_icon))
+
+    def _apply_image_file(self, src: pathlib.Path) -> None:
+        dst = self.icon_dir / f"custom_cover_{uuid.uuid4().hex[:10]}.jpg"
+        if not prepare_cover_jpeg(src, dst, 256):
+            QtWidgets.QMessageBox.warning(self, self.tr_s("edit_dialog_title"), self.tr_s("edit_cover_invalid"))
+            return
+        self.selected_icon = dst
+        self.icon_changed = True
+        self._refresh_preview()
+
+    def _apply_qimage(self, img: QtGui.QImage) -> None:
+        dst = self.icon_dir / f"custom_cover_{uuid.uuid4().hex[:10]}.jpg"
+        if not prepare_cover_jpeg_from_image(img, dst, 256):
+            QtWidgets.QMessageBox.warning(self, self.tr_s("edit_dialog_title"), self.tr_s("edit_cover_invalid"))
+            return
+        self.selected_icon = dst
+        self.icon_changed = True
+        self._refresh_preview()
+
+    def _apply_mime_data(self, mime: QtCore.QMimeData | None) -> bool:
+        for p in _extract_local_paths_from_mime(mime):
+            if p.is_file():
+                self._apply_image_file(p)
+                return True
+        img = _extract_qimage_from_mime(mime)
+        if img is not None:
+            self._apply_qimage(img)
+            return True
+        return False
+
+    def _choose_cover(self) -> None:
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            self.tr_s("edit_choose_cover"),
+            "",
+            self.tr_s("edit_cover_filter"),
+        )
+        if path:
+            self._apply_image_file(pathlib.Path(path))
+
+    def _reset_cover(self) -> None:
+        self.selected_icon = self.original_icon
+        self.icon_changed = True
+        self._refresh_preview()
+
+    def _on_save(self) -> None:
+        if self.allow_title_edit and not self.title_edit.text().strip():
+            return
+        self.accept()
+
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        if event.matches(QtGui.QKeySequence.StandardKey.Paste):
+            cb = QtWidgets.QApplication.clipboard()
+            mime = cb.mimeData() if cb is not None else None
+            if mime is not None and (mime.hasImage() or _extract_local_paths_from_mime(mime)):
+                if self._apply_mime_data(mime):
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
+
+    def dragEnterEvent(self, event: QtGui.QDragEnterEvent) -> None:
+        if _mime_has_cover_payload(event.mimeData()):
+            event.acceptProposedAction()
+            self.preview_lbl._set_dragging(True)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event: QtGui.QDragMoveEvent) -> None:
+        if _mime_has_cover_payload(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event: QtGui.QDragLeaveEvent) -> None:
+        self.preview_lbl._set_dragging(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event: QtGui.QDropEvent) -> None:
+        self.preview_lbl._set_dragging(False)
+        if _mime_has_cover_payload(event.mimeData()):
+            event.acceptProposedAction()
+            self._apply_mime_data(event.mimeData())
+        else:
+            event.ignore()
+
+    def result_title(self) -> str:
+        return " ".join(self.title_edit.text().split()).strip()
+
+
 class DropZone(QtWidgets.QFrame):
     paths_dropped = Signal(list)
 
@@ -877,11 +1327,15 @@ class DropZone(QtWidgets.QFrame):
         self.sub_lbl.setText(sub)
 
     def dragEnterEvent(self, event: QtGui.QDragEnterEvent) -> None:
-        if event.mimeData().hasUrls():
+        if event.mimeData().hasUrls() or event.mimeData().hasFormat("text/uri-list"):
             event.acceptProposedAction()
             self.setProperty("dragging", True)
             self.style().unpolish(self)
             self.style().polish(self)
+
+    def dragMoveEvent(self, event: QtGui.QDragMoveEvent) -> None:
+        if event.mimeData().hasUrls() or event.mimeData().hasFormat("text/uri-list"):
+            event.acceptProposedAction()
 
     def dragLeaveEvent(self, event: QtGui.QDragLeaveEvent) -> None:
         self.setProperty("dragging", False)
@@ -892,11 +1346,9 @@ class DropZone(QtWidgets.QFrame):
         self.setProperty("dragging", False)
         self.style().unpolish(self)
         self.style().polish(self)
-        paths: list[pathlib.Path] = []
-        for url in event.mimeData().urls():
-            if url.isLocalFile():
-                paths.append(pathlib.Path(url.toLocalFile()))
+        paths = _extract_local_paths_from_mime(event.mimeData())
         if paths:
+            event.acceptProposedAction()
             self.paths_dropped.emit(paths)
 
 
@@ -915,6 +1367,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sd_detect_worker: SdDetectWorker | None = None
         self.scan_worker: InstalledScanWorker | None = None
         self.uninstall_worker: UninstallWorker | None = None
+        self.meta_worker: MetadataUpdateWorker | None = None
+        self._active_edit_dialog: EditMetadataDialog | None = None
         self.installed_summary: sd_manager.ScanSummary | None = None
         self.installed_scanned_target: str = ""
         self.fs_info: dict[str, Any] = {}
@@ -994,16 +1448,26 @@ class MainWindow(QtWidgets.QMainWindow):
             self.scan_worker.wait(2000)
         if self.uninstall_worker and self.uninstall_worker.isRunning():
             self.uninstall_worker.wait(3000)
+        if self._active_edit_dialog is not None:
+            self._active_edit_dialog.close()
+            self._active_edit_dialog = None
+        if self.meta_worker and self.meta_worker.isRunning():
+            self.meta_worker.wait(3000)
         self.temp_dir.cleanup()
         super().closeEvent(event)
 
     def dragEnterEvent(self, event: QtGui.QDragEnterEvent) -> None:
-        if event.mimeData().hasUrls():
+        if event.mimeData().hasUrls() or event.mimeData().hasFormat("text/uri-list"):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event: QtGui.QDragMoveEvent) -> None:
+        if event.mimeData().hasUrls() or event.mimeData().hasFormat("text/uri-list"):
             event.acceptProposedAction()
 
     def dropEvent(self, event: QtGui.QDropEvent) -> None:
-        paths = [pathlib.Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
+        paths = _extract_local_paths_from_mime(event.mimeData())
         if paths:
+            event.acceptProposedAction()
             self.add_paths(paths)
 
     def tr_s(self, key: str, **kwargs: Any) -> str:
@@ -1628,26 +2092,32 @@ class MainWindow(QtWidgets.QMainWindow):
             row.setContentsMargins(12, 10, 12, 10)
             row.setSpacing(12)
 
-            # Icon
-            icon_lbl = QtWidgets.QLabel()
-            icon_lbl.setFixedSize(64, 64)
-            icon_lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-            if item.icon_path and item.icon_path.is_file():
-                pix = QtGui.QPixmap(str(item.icon_path)).scaled(
+            # Icon (clickable when pending to edit title & cover art)
+            icon_btn = QtWidgets.QPushButton()
+            icon_btn.setFixedSize(64, 64)
+            icon_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor if (not busy and item.status == "pending") else QtCore.Qt.CursorShape.ArrowCursor)
+            icon_btn.setToolTip(self.tr_s("edit_icon_tooltip"))
+            icon_btn.setEnabled(not busy and item.status == "pending")
+            eff_icon = item.effective_icon_path()
+            if eff_icon and eff_icon.is_file():
+                pix = QtGui.QPixmap(str(eff_icon)).scaled(
                     64, 64, QtCore.Qt.AspectRatioMode.KeepAspectRatioByExpanding, QtCore.Qt.TransformationMode.SmoothTransformation
                 )
-                icon_lbl.setPixmap(pix)
+                icon_btn.setIcon(QtGui.QIcon(pix))
+                icon_btn.setIconSize(QtCore.QSize(64, 64))
+                icon_btn.setStyleSheet("QPushButton { border:none; padding:0; background:transparent; border-radius:8px; } QPushButton:hover { border:2px solid #2EE6B8; }")
             else:
-                icon_lbl.setText("N")
-                icon_lbl.setStyleSheet("background-color:#223244; color:#2EE6B8; font-weight:800; font-size:24px; border-radius:8px;")
-            row.addWidget(icon_lbl)
+                icon_btn.setText("N")
+                icon_btn.setStyleSheet("QPushButton { background-color:#223244; color:#2EE6B8; font-weight:800; font-size:24px; border:none; border-radius:8px; } QPushButton:hover { border:2px solid #2EE6B8; }")
+            icon_btn.clicked.connect(lambda _c=False, i=idx: self._edit_queue_item(i))
+            row.addWidget(icon_btn)
 
             # Details column
             col = QtWidgets.QVBoxLayout()
             col.setSpacing(4)
 
             top_line = QtWidgets.QHBoxLayout()
-            title_lbl = QtWidgets.QLabel(str(item.info.get("title") or item.path.name))
+            title_lbl = QtWidgets.QLabel(item.effective_title())
             title_lbl.setStyleSheet("font-size:14px; font-weight:700; color:#FFFFFF;")
             top_line.addWidget(title_lbl)
 
@@ -1725,15 +2195,23 @@ class MainWindow(QtWidgets.QMainWindow):
             mode_cb.currentIndexChanged.connect(lambda _v, i=idx, cb=mode_cb: self._on_mode_override(i, str(cb.currentData())))
             right.addWidget(mode_cb)
 
+            act_row = QtWidgets.QHBoxLayout()
+            act_row.setSpacing(6)
+            edit_btn = QtWidgets.QPushButton(self.tr_s("edit_btn"))
+            edit_btn.setEnabled(not busy and item.status == "pending")
+            edit_btn.clicked.connect(lambda _c=False, i=idx: self._edit_queue_item(i))
+            act_row.addWidget(edit_btn)
+
             rm_btn = QtWidgets.QPushButton(self.tr_s("remove"))
             rm_btn.setEnabled(not busy)
             rm_btn.clicked.connect(lambda _c=False, i=idx: self._remove_item(i))
-            right.addWidget(rm_btn)
+            act_row.addWidget(rm_btn)
+            right.addLayout(act_row)
             right.addStretch(1)
             row.addLayout(right)
 
             self.cards_layout.insertWidget(idx, card)
-            self.card_widgets.append({"pbar": pbar, "status": status_lbl, "mode_cb": mode_cb, "rm_btn": rm_btn})
+            self.card_widgets.append({"pbar": pbar, "status": status_lbl, "mode_cb": mode_cb, "edit_btn": edit_btn, "rm_btn": rm_btn})
 
     def _format_status(self, item: QueueItem) -> str:
         if item.status == "pending":
@@ -1752,6 +2230,59 @@ class MainWindow(QtWidgets.QMainWindow):
         if 0 <= idx < len(self.items):
             self.items[idx].mode_override = mode
             self._rebuild_cards()
+
+    def _open_edit_dialog(self, dlg: EditMetadataDialog, on_accept: Callable[[EditMetadataDialog], None]) -> None:
+        """Opens EditMetadataDialog non-modally so Wayland external drag-and-drop works reliably."""
+        if self._active_edit_dialog is not None:
+            self._active_edit_dialog.raise_()
+            self._active_edit_dialog.activateWindow()
+            return
+        self._active_edit_dialog = dlg
+        dlg.setWindowModality(QtCore.Qt.WindowModality.NonModal)
+        dlg.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        cw = self.centralWidget()
+        if cw is not None:
+            cw.setEnabled(False)
+
+        def _cleanup(result: int) -> None:
+            self._active_edit_dialog = None
+            if cw is not None:
+                cw.setEnabled(True)
+            if result == int(QtWidgets.QDialog.DialogCode.Accepted):
+                on_accept(dlg)
+
+        dlg.finished.connect(_cleanup)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _edit_queue_item(self, idx: int) -> None:
+        if not (0 <= idx < len(self.items)):
+            return
+        item = self.items[idx]
+        orig_title = str(item.info.get("title") or item.path.name)
+        dlg = EditMetadataDialog(
+            self,
+            self.tr_s,
+            current_title=item.effective_title(),
+            original_title=orig_title,
+            current_icon=item.effective_icon_path(),
+            original_icon=item.icon_path,
+            allow_title_edit=(item.effective_mode() == "layeredfs"),
+            icon_dir=self.icon_dir,
+        )
+
+        def _apply(d: EditMetadataDialog) -> None:
+            if item not in self.items:
+                return
+            if item.effective_mode() == "layeredfs":
+                new_title = d.result_title()
+                item.custom_title = "" if new_title == orig_title else new_title
+            if d.icon_changed:
+                item.custom_icon_path = None if d.selected_icon == item.icon_path else d.selected_icon
+            self._rebuild_cards()
+
+        self._open_edit_dialog(dlg, _apply)
 
     def _remove_item(self, idx: int) -> None:
         if 0 <= idx < len(self.items):
@@ -1945,6 +2476,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         busy = bool(
             (self.uninstall_worker and self.uninstall_worker.isRunning())
+            or (self.meta_worker and self.meta_worker.isRunning())
             or (self.install_worker and self.install_worker.isRunning())
         )
         for idx, g in enumerate(filtered):
@@ -1954,18 +2486,24 @@ class MainWindow(QtWidgets.QMainWindow):
             row.setContentsMargins(12, 10, 12, 10)
             row.setSpacing(12)
 
-            icon_lbl = QtWidgets.QLabel()
-            icon_lbl.setFixedSize(64, 64)
-            icon_lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            can_edit = bool(g.title_id) and (g.mode == "layeredfs" or g.mode == "direct")
+            icon_btn = QtWidgets.QPushButton()
+            icon_btn.setFixedSize(64, 64)
+            icon_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor if (not busy and can_edit) else QtCore.Qt.CursorShape.ArrowCursor)
+            icon_btn.setToolTip(self.tr_s("edit_icon_tooltip"))
+            icon_btn.setEnabled(not busy and can_edit)
             if g.icon_path and g.icon_path.is_file():
                 pix = QtGui.QPixmap(str(g.icon_path)).scaled(
                     64, 64, QtCore.Qt.AspectRatioMode.KeepAspectRatioByExpanding, QtCore.Qt.TransformationMode.SmoothTransformation
                 )
-                icon_lbl.setPixmap(pix)
+                icon_btn.setIcon(QtGui.QIcon(pix))
+                icon_btn.setIconSize(QtCore.QSize(64, 64))
+                icon_btn.setStyleSheet("QPushButton { border:none; padding:0; background:transparent; border-radius:8px; } QPushButton:hover { border:2px solid #2EE6B8; }")
             else:
-                icon_lbl.setText("N")
-                icon_lbl.setStyleSheet("background-color:#223244; color:#2EE6B8; font-weight:800; font-size:24px; border-radius:8px;")
-            row.addWidget(icon_lbl)
+                icon_btn.setText("N")
+                icon_btn.setStyleSheet("QPushButton { background-color:#223244; color:#2EE6B8; font-weight:800; font-size:24px; border:none; border-radius:8px; } QPushButton:hover { border:2px solid #2EE6B8; }")
+            icon_btn.clicked.connect(lambda _=False, game=g: self._edit_installed_game(game))
+            row.addWidget(icon_btn)
 
             col = QtWidgets.QVBoxLayout()
             col.setSpacing(4)
@@ -2018,6 +2556,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
             row.addLayout(col, 1)
 
+            inst_btns = QtWidgets.QHBoxLayout()
+            inst_btns.setSpacing(6)
+            edit_btn = QtWidgets.QPushButton(self.tr_s("edit_btn"))
+            edit_btn.setEnabled(not busy and can_edit)
+            edit_btn.clicked.connect(lambda _=False, game=g: self._edit_installed_game(game))
+            inst_btns.addWidget(edit_btn)
+
             del_btn = QtWidgets.QPushButton(self.tr_s("inst_delete"))
             del_btn.setObjectName("dangerBtn")
             if g.blocked_reason == "donor_saves_active":
@@ -2026,9 +2571,60 @@ class MainWindow(QtWidgets.QMainWindow):
             else:
                 del_btn.setEnabled(not busy)
                 del_btn.clicked.connect(lambda _=False, game=g: self._confirm_delete_installed(game))
-            row.addWidget(del_btn)
+            inst_btns.addWidget(del_btn)
+            row.addLayout(inst_btns)
 
             self.inst_layout.insertWidget(idx, card)
+
+    def _edit_installed_game(self, game: sd_manager.InstalledGame) -> None:
+        if not game.title_id:
+            return
+        dlg = EditMetadataDialog(
+            self,
+            self.tr_s,
+            current_title=game.title,
+            original_title=game.title,
+            current_icon=game.icon_path,
+            original_icon=game.icon_path,
+            allow_title_edit=(game.mode == "layeredfs"),
+            icon_dir=self.icon_dir,
+        )
+
+        def _apply(d: EditMetadataDialog) -> None:
+            new_title = d.result_title() if game.mode == "layeredfs" else None
+            if new_title == game.title:
+                new_title = None
+            new_icon_bytes: bytes | None = None
+            if d.icon_changed and d.selected_icon and d.selected_icon.is_file():
+                new_icon_bytes = d.selected_icon.read_bytes()
+            if new_title is None and new_icon_bytes is None:
+                return
+
+            target = self.sd_combo.currentText().strip()
+            self.inst_refresh_btn.setEnabled(False)
+            self.inst_status_lbl.setText(self.tr_s("edit_saving", title=game.title))
+            self.inst_status_lbl.setVisible(True)
+            self.inst_pbar.setRange(0, 0)
+            self.inst_pbar.setVisible(True)
+            self.meta_worker = MetadataUpdateWorker(target, game, self.icon_dir, new_title, new_icon_bytes)
+            self.meta_worker.finished_update.connect(self._on_metadata_updated)
+            self._rebuild_installed_cards()
+            self.meta_worker.start()
+
+        self._open_edit_dialog(dlg, _apply)
+
+    def _on_metadata_updated(self, ok: bool, err: str, _game: object) -> None:
+        self.inst_pbar.setVisible(False)
+        self.inst_refresh_btn.setEnabled(True)
+        if not ok:
+            self.inst_status_lbl.setText(f"{self.tr_s('status_error')}: {err}")
+            self.inst_status_lbl.setVisible(True)
+            QtWidgets.QMessageBox.critical(self, self.tr_s("status_error"), err)
+            self._rebuild_installed_cards()
+            return
+        self.inst_status_lbl.setVisible(False)
+        self._rebuild_installed_cards()
+        QtWidgets.QMessageBox.information(self, self.tr_s("app_title"), self.tr_s("edit_saved_msg"))
 
     def _confirm_delete_installed(self, game: sd_manager.InstalledGame) -> None:
         if not game.delete_paths:

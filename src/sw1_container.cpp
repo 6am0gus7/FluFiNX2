@@ -21,6 +21,7 @@
 #else
 #define NX2_LZ4B_NO_SPINLOCK
 #ifdef NX2_PC_TOOL
+#include <set>
 #include <zstd.h>
 #endif
 #endif
@@ -1180,6 +1181,91 @@ struct CompressionLayer {
         }
         return flush_out();
     }
+
+#ifdef NX2_PC_TOOL
+    // Random-access reader over the virtual uncompressed RomFS stream [0, virtual_size).
+    // Uses a 4 MiB read-ahead window and caches the last decompressed LZ4 block so sequential
+    // file extraction of large shared archives runs at full host disk speed.
+    struct RangeCache {
+        std::vector<uint8_t> in_buf;
+        uint64_t in_pos{};
+        size_t in_len{};
+        size_t last_blk{static_cast<size_t>(-1)};
+        std::vector<uint8_t> last_dec;
+    };
+
+    bool read_range(const LevelReader& read_level, uint64_t level_size, uint64_t pos, uint8_t* dst, size_t len,
+                    RangeCache& rc, std::string& error) const {
+        if (pos > virtual_size || len > virtual_size - pos) {
+            error = "RomFS read out of virtual range";
+            return false;
+        }
+        if (rc.in_buf.empty()) {
+            rc.in_buf.resize(static_cast<size_t>(std::min<uint64_t>(4u << 20, std::max<uint64_t>(level_size, 1u))));
+        }
+        auto read_buf = [&](uint64_t p, uint8_t* out, size_t n) -> bool {
+            while (n > 0) {
+                if (rc.in_len > 0 && p >= rc.in_pos && p < rc.in_pos + rc.in_len) {
+                    const size_t avail = static_cast<size_t>(std::min<uint64_t>(n, (rc.in_pos + rc.in_len) - p));
+                    std::memcpy(out, rc.in_buf.data() + (p - rc.in_pos), avail);
+                    p += avail; out += avail; n -= avail;
+                } else if (n >= rc.in_buf.size()) {
+                    return read_level(p, out, n);
+                } else {
+                    size_t fill = static_cast<size_t>(std::min<uint64_t>(rc.in_buf.size(), p < level_size ? level_size - p : n));
+                    if (fill < n) fill = n;
+                    if (!read_level(p, rc.in_buf.data(), fill)) return false;
+                    rc.in_pos = p;
+                    rc.in_len = fill;
+                }
+            }
+            return true;
+        };
+
+        std::vector<uint8_t> packed;
+        while (len > 0) {
+            auto it = std::upper_bound(blocks.begin(), blocks.end(), pos,
+                                       [](uint64_t v, const Block& b) { return v < b.virt; });
+            if (it == blocks.begin()) { error = "RomFS block lookup failed"; return false; }
+            const size_t k = static_cast<size_t>(std::distance(blocks.begin(), it) - 1);
+            const Block& b = blocks[k];
+            const uint64_t blk_end = (k + 1 < blocks.size()) ? blocks[k + 1].virt : virtual_size;
+            const uint64_t blk_len = blk_end - b.virt;
+            const uint64_t in_blk = pos - b.virt;
+            const size_t take = static_cast<size_t>(std::min<uint64_t>(len, blk_len - in_blk));
+            if (b.type == 1) {
+                std::memset(dst, 0, take);
+            } else if (b.type == 0) {
+                if (!read_buf(b.phys + in_blk, dst, take)) {
+                    error = "Failed to read uncompressed RomFS block";
+                    return false;
+                }
+            } else if (b.type == 3) {
+                if (rc.last_blk != k) {
+                    packed.resize(b.size);
+                    if (!read_buf(b.phys, packed.data(), packed.size())) {
+                        error = "Failed to read compressed RomFS block";
+                        return false;
+                    }
+                    rc.last_dec.resize(static_cast<size_t>(blk_len));
+                    if (nx2_lz4_decompress_safe(packed.data(), packed.size(), rc.last_dec.data(), rc.last_dec.size()) != 0) {
+                        error = "Corrupted RomFS LZ4 block";
+                        return false;
+                    }
+                    rc.last_blk = k;
+                }
+                std::memcpy(dst, rc.last_dec.data() + in_blk, take);
+            } else {
+                error = "Unsupported RomFS compression block type";
+                return false;
+            }
+            pos += take;
+            dst += take;
+            len -= take;
+        }
+        return true;
+    }
+#endif
 };
 
 // A RomFS level (its section's data after the hash levels, `size` bytes) written as romfs.bin, through the compression
@@ -3102,6 +3188,439 @@ bool list_sw1_programs(const Input& input, const KeySet& keys, std::vector<Sw1Pr
             }
         }
     }
+    return true;
+}
+
+namespace {
+
+struct RomfsFileMeta {
+    std::string rel_path; // forward-slash relative path without leading '/'
+    uint64_t data_offset{};
+    uint64_t size{};
+};
+
+bool is_safe_romfs_component(const std::string& name) {
+    if (name.empty() || name == "." || name == "..") return false;
+    for (char c : name) {
+        if (c == '/' || c == '\\' || c == ':' || c == '\0') return false;
+    }
+    return true;
+}
+
+void walk_romfs_tables(const std::vector<uint8_t>& dirs, const std::vector<uint8_t>& files,
+                       uint32_t dir_off, const std::string& prefix, uint64_t data_off,
+                       std::vector<RomfsFileMeta>& out, int depth = 0) {
+    if (depth > 64 || dir_off == 0xFFFFFFFFu || size_t(dir_off) + 0x18 > dirs.size()) return;
+    const uint32_t child_dir = rd32(dirs.data() + dir_off + 8);
+    const uint32_t child_file = rd32(dirs.data() + dir_off + 12);
+    const uint32_t nlen = rd32(dirs.data() + dir_off + 20);
+    if (size_t(dir_off) + 0x18 + nlen > dirs.size()) return;
+    std::string cur = prefix;
+    if (nlen > 0) {
+        const std::string dname(reinterpret_cast<const char*>(dirs.data() + dir_off + 0x18), nlen);
+        if (!is_safe_romfs_component(dname)) return;
+        cur = cur.empty() ? dname : (cur + "/" + dname);
+    }
+    uint32_t fo = child_file;
+    size_t guard = 0;
+    while (fo != 0xFFFFFFFFu && size_t(fo) + 0x20 <= files.size() && guard++ < 500000) {
+        const uint32_t next_file = rd32(files.data() + fo + 4);
+        const uint64_t foff = rd64(files.data() + fo + 8);
+        const uint64_t fsz = rd64(files.data() + fo + 16);
+        const uint32_t fnlen = rd32(files.data() + fo + 28);
+        if (size_t(fo) + 0x20 + fnlen <= files.size() && fnlen > 0) {
+            const std::string fname(reinterpret_cast<const char*>(files.data() + fo + 0x20), fnlen);
+            if (is_safe_romfs_component(fname)) {
+                out.push_back({cur.empty() ? fname : (cur + "/" + fname), data_off + foff, fsz});
+            }
+        }
+        fo = next_file;
+    }
+    uint32_t cd = child_dir;
+    guard = 0;
+    while (cd != 0xFFFFFFFFu && size_t(cd) + 0x18 <= dirs.size() && guard++ < 100000) {
+        walk_romfs_tables(dirs, files, cd, cur, data_off, out, depth + 1);
+        cd = rd32(dirs.data() + cd + 4);
+    }
+}
+
+bool list_romfs_from_reader(const std::function<bool(uint64_t, uint8_t*, size_t)>& rd,
+                            std::vector<RomfsFileMeta>& out) {
+    out.clear();
+    uint8_t rhead[0x50]{};
+    if (!rd(0, rhead, sizeof(rhead))) return false;
+    if (rd64(rhead) != 0x50) return false;
+    const uint64_t d_off = rd64(rhead + 0x18), d_sz = rd64(rhead + 0x20);
+    const uint64_t f_off = rd64(rhead + 0x38), f_sz = rd64(rhead + 0x40);
+    const uint64_t data_off = rd64(rhead + 0x48);
+    if (d_sz < 0x18 || d_sz > (32u << 20) || f_sz > (64u << 20)) return false;
+    std::vector<uint8_t> dirs(static_cast<size_t>(d_sz)), files(static_cast<size_t>(f_sz));
+    if (!rd(d_off, dirs.data(), dirs.size())) return false;
+    if (!files.empty() && !rd(f_off, files.data(), files.size())) return false;
+    walk_romfs_tables(dirs, files, 0, "", data_off, out);
+    return true;
+}
+
+std::vector<uint64_t> parse_npdm_content_owners(const std::vector<uint8_t>& npdm) {
+    std::vector<uint64_t> owners;
+    if (npdm.size() < 0x80 || std::memcmp(npdm.data(), "META", 4) != 0) return owners;
+    const uint32_t aci_off = rd32(npdm.data() + 0x70);
+    const uint32_t aci_sz = rd32(npdm.data() + 0x74);
+    if (aci_sz < 0x38 || uint64_t(aci_off) + aci_sz > npdm.size()) return owners;
+    const uint8_t* aci = npdm.data() + aci_off;
+    if (std::memcmp(aci, "ACI0", 4) != 0) return owners;
+    const uint32_t fah_off = rd32(aci + 0x20);
+    const uint32_t fah_sz = rd32(aci + 0x24);
+    if (fah_sz < 28 || uint64_t(fah_off) + fah_sz > aci_sz) return owners;
+    const uint8_t* fah = aci + fah_off;
+    const uint32_t co_off = rd32(fah + 12);
+    const uint32_t co_sz = rd32(fah + 16);
+    if (co_sz < 4 || uint64_t(co_off) + co_sz > fah_sz) return owners;
+    const uint32_t cnt = rd32(fah + co_off);
+    if (cnt > 64 || 4ull + uint64_t(cnt) * 8ull > co_sz) return owners;
+    for (uint32_t i = 0; i < cnt; ++i) {
+        owners.push_back(rd64(fah + co_off + 4 + i * 8));
+    }
+    return owners;
+}
+
+std::vector<uint8_t> load_main_scan_blob(const std::filesystem::path& main_path) {
+    std::ifstream f(main_path, std::ios::binary);
+    if (!f) return {};
+    std::vector<uint8_t> raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (raw.size() >= 0x100 && std::memcmp(raw.data(), "NSO0", 4) == 0) {
+        const uint32_t flags = rd32(raw.data() + 0x0C);
+        const uint32_t ro_off = rd32(raw.data() + 0x20), ro_sz = rd32(raw.data() + 0x28), ro_csz = rd32(raw.data() + 0x64);
+        const uint32_t da_off = rd32(raw.data() + 0x30), da_sz = rd32(raw.data() + 0x38), da_csz = rd32(raw.data() + 0x68);
+        std::vector<uint8_t> blob;
+        auto append_seg = [&](uint32_t off, uint32_t csz, uint32_t usz, bool comp) {
+            if (usz == 0 || usz > (128u << 20)) return;
+            const uint32_t src_sz = comp ? csz : usz;
+            if (uint64_t(off) + src_sz > raw.size()) return;
+            const size_t base = blob.size();
+            blob.resize(base + usz);
+            if (comp) {
+                if (nx2_lz4_decompress_safe(raw.data() + off, src_sz, blob.data() + base, usz) != 0) {
+                    blob.resize(base);
+                }
+            } else {
+                std::memcpy(blob.data() + base, raw.data() + off, usz);
+            }
+        };
+        append_seg(ro_off, ro_csz, ro_sz, (flags & 2u) != 0);
+        append_seg(da_off, da_csz, da_sz, (flags & 4u) != 0);
+        if (!blob.empty()) return blob;
+    }
+    return raw;
+}
+
+bool blob_contains_ascii(const std::vector<uint8_t>& blob, const std::string& needle) {
+    if (needle.empty() || blob.size() < needle.size()) return false;
+    const auto it = std::search(blob.begin(), blob.end(), needle.begin(), needle.end());
+    return it != blob.end();
+}
+
+bool blob_contains_delimited_path(const std::vector<uint8_t>& blob, const std::string& rel) {
+    if (rel.size() < 5 || blob.size() < rel.size()) return false;
+    auto it = blob.begin();
+    while (it != blob.end()) {
+        it = std::search(it, blob.end(), rel.begin(), rel.end());
+        if (it == blob.end()) return false;
+        const bool ok_before = (it == blob.begin()) || (*(it - 1) == 0) || (*(it - 1) == '/') || (*(it - 1) == ':');
+        const auto after = it + static_cast<std::ptrdiff_t>(rel.size());
+        const bool ok_after = (after == blob.end()) || (*after == 0) || (*after == ' ') || (*after == '\r') || (*after == '\n');
+        if (ok_before && ok_after) return true;
+        ++it;
+    }
+    return false;
+}
+
+std::set<std::string> extract_external_mount_refs(const std::vector<uint8_t>& blob) {
+    static const std::set<std::string> kIgnoredSchemes = {
+        "rom", "save", "host", "host0", "file", "http", "https", "ftp", "sdmc"
+    };
+    std::set<std::string> refs;
+    auto is_mount_ch = [](uint8_t c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    };
+    auto is_path_ch = [](uint8_t c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '_' || c == '-' || c == '.' || c == '/' || c == ' ';
+    };
+    for (size_t i = 1; i + 2 < blob.size(); ++i) {
+        if (blob[i] != ':' || blob[i + 1] != '/') continue;
+        // Skip "://" URLs
+        if (i + 2 < blob.size() && blob[i + 2] == '/') continue;
+        size_t ms = i;
+        while (ms > 0 && is_mount_ch(blob[ms - 1]) && (i - ms) < 32) --ms;
+        if (ms == i) continue;
+        const std::string scheme = lower_ascii(std::string(reinterpret_cast<const char*>(blob.data() + ms), i - ms));
+        if (kIgnoredSchemes.count(scheme)) continue;
+        size_t pe = i + 2;
+        while (pe < blob.size() && is_path_ch(blob[pe]) && (pe - (i + 2)) < 256) ++pe;
+        std::string target(reinterpret_cast<const char*>(blob.data() + i + 2), pe - (i + 2));
+        while (!target.empty() && (target.front() == '/' || target.front() == ' ')) target.erase(target.begin());
+        while (!target.empty() && (target.back() == '/' || target.back() == ' ')) target.pop_back();
+        if (!target.empty()) refs.insert(target);
+    }
+    return refs;
+}
+
+} // namespace
+
+bool extract_sw1_shared_romfs_overlay(const Input& input, const KeySet& keys,
+                                      const std::vector<Sw1ProgramEntry>& all_programs,
+                                      const std::string& target_nca_name,
+                                      const std::filesystem::path& out_dir,
+                                      SharedOverlayResult& out,
+                                      const Sw1Progress& progress,
+                                      std::string& error) {
+    namespace fs = std::filesystem;
+    out = {};
+    if (all_programs.size() <= 1) return true;
+
+    // 1) Read ContentOwnerIds from the extracted sub-program's exefs/main.npdm
+    std::vector<uint64_t> owner_ids;
+    {
+        std::ifstream nf(out_dir / "exefs" / "main.npdm", std::ios::binary);
+        if (!nf) return true;
+        std::vector<uint8_t> npdm((std::istreambuf_iterator<char>(nf)), std::istreambuf_iterator<char>());
+        owner_ids = parse_npdm_content_owners(npdm);
+    }
+    if (owner_ids.empty()) return true;
+
+    // Find sibling programs matching any ContentOwnerId
+    std::vector<const Sw1ProgramEntry*> owner_progs;
+    for (uint64_t oid : owner_ids) {
+        for (const auto& pe : all_programs) {
+            if (pe.nca_name == target_nca_name) continue;
+            if (pe.raw_title_id == oid || pe.title_id == oid) {
+                if (std::find(owner_progs.begin(), owner_progs.end(), &pe) == owner_progs.end()) {
+                    owner_progs.push_back(&pe);
+                }
+            }
+        }
+    }
+    if (owner_progs.empty()) return true;
+
+    // 2) Scan exefs/main for external mount references (e.g. rom0:/SharedMenu) and MountRom(idx)
+    const auto scan_blob = load_main_scan_blob(out_dir / "exefs" / "main");
+    const auto mount_refs = extract_external_mount_refs(scan_blob);
+    const bool has_mount_rom_idx = blob_contains_ascii(scan_blob, "_ZN2nn2fs8MountRomEPKciPvm");
+
+    // 3) Collect paths already present in the sub-program's RomFS (romfs.bin and/or romfs/)
+    std::set<std::string> existing_paths;
+    std::error_code ec;
+    const fs::path target_romfs_bin = out_dir / "romfs.bin";
+    if (fs::exists(target_romfs_bin, ec)) {
+        try {
+            Input rf_in(target_romfs_bin);
+            std::vector<RomfsFileMeta> existing;
+            auto rf_rd = [&](uint64_t pos, uint8_t* dst, size_t n) -> bool {
+                if (pos > rf_in.size() || n > rf_in.size() - pos) return false;
+                auto v = rf_in.read(pos, n);
+                if (v.size() != n) return false;
+                std::memcpy(dst, v.data(), n);
+                return true;
+            };
+            if (list_romfs_from_reader(rf_rd, existing)) {
+                for (const auto& m : existing) existing_paths.insert(m.rel_path);
+            }
+        } catch (...) {
+        }
+    }
+    const fs::path target_romfs_dir = out_dir / "romfs";
+    if (!fs::exists(target_romfs_bin, ec) && fs::is_directory(target_romfs_dir, ec)) {
+        for (auto it = fs::recursive_directory_iterator(target_romfs_dir, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (it->is_regular_file(ec)) {
+                auto rel = fs::relative(it->path(), target_romfs_dir, ec);
+                if (!ec) existing_paths.insert(rel.generic_u8string());
+            }
+        }
+    }
+
+    // 4) Parse container entries & tickets once
+    std::vector<Entry> entries;
+    if (!parse_container_entries(input, entries, error)) return false;
+    std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>> tickets;
+    collect_tickets(input, entries, tickets);
+    CachedReader reader(input);
+    std::vector<uint8_t> tmp_ctr(65536);
+
+    for (const Sw1ProgramEntry* op : owner_progs) {
+        if (op->is_ncz) continue; // streaming NCZ owner lookup skipped safely
+        const Entry* owner_ent = nullptr;
+        for (const auto& e : entries) {
+            if (e.name == op->nca_name) { owner_ent = &e; break; }
+        }
+        if (!owner_ent || owner_ent->size < 0xC00) continue;
+
+        uint8_t hdr[0xC00]{};
+        reader.read(owner_ent->offset, hdr, sizeof(hdr));
+        aes128_xts_decrypt(keys.header_key.data(), 0, hdr, sizeof(hdr));
+        if (std::memcmp(hdr + 0x200, "NCA3", 4) != 0 && std::memcmp(hdr + 0x200, "NCA2", 4) != 0) continue;
+        uint8_t body_key[16]{};
+        if (!derive_nca_body_key(hdr, keys, tickets, body_key)) continue;
+
+        int romfs_sec = -1;
+        uint64_t romfs_off = 0, romfs_sz = 0;
+        bool romfs_enc = true;
+        for (int s = 0; s < 4; ++s) {
+            const uint32_t s_start = rd32(hdr + 0x240 + s * 0x10);
+            const uint32_t s_end = rd32(hdr + 0x244 + s * 0x10);
+            if (s_end <= s_start) continue;
+            const uint8_t* fsh = hdr + 0x400 + s * 0x200;
+            if (fsh[2] == 0) { // RomFS
+                const uint64_t sec_off = uint64_t(s_start) * 0x200;
+                const uint64_t sec_sz = uint64_t(s_end - s_start) * 0x200;
+                const uint64_t lv_off = rd64(fsh + 0x08 + 0x10 + 5 * 0x18);
+                const uint64_t lv_sz = rd64(fsh + 0x08 + 0x10 + 5 * 0x18 + 8);
+                if (lv_off + lv_sz <= sec_sz && lv_sz >= 0x50) {
+                    romfs_sec = s;
+                    romfs_off = sec_off + lv_off;
+                    romfs_sz = lv_sz;
+                    romfs_enc = (fsh[4] != 1);
+                    break;
+                }
+            }
+        }
+        if (romfs_sec < 0) continue;
+
+        const uint8_t* fsh = hdr + 0x400 + romfs_sec * 0x200;
+        const uint8_t* ctr = fsh + 0x140;
+        auto read_level = [&](uint64_t pos, uint8_t* dst, size_t n) -> bool {
+            if (pos > romfs_sz || n > romfs_sz - pos) return false;
+            read_ctr_cached(reader, owner_ent->offset, romfs_off + pos, body_key, ctr, dst, n, tmp_ctr, romfs_enc);
+            return true;
+        };
+
+        CompressionLayer clayer;
+        CompressionLayer::RangeCache rcache;
+        const bool is_comp = CompressionLayer::present(fsh);
+        if (is_comp) {
+            if (!clayer.load(read_level, fsh, error)) return false;
+        }
+        auto read_virt = [&](uint64_t pos, uint8_t* dst, size_t n) -> bool {
+            if (is_comp) return clayer.read_range(read_level, romfs_sz, pos, dst, n, rcache, error);
+            return read_level(pos, dst, n);
+        };
+
+        std::vector<RomfsFileMeta> owner_files;
+        if (!list_romfs_from_reader(read_virt, owner_files)) continue;
+
+        // 5) Select non-conflicting files from owner_files using 3-tier generic matching
+        std::vector<RomfsFileMeta> candidates;
+        for (const auto& f : owner_files) {
+            if (existing_paths.count(f.rel_path)) continue;
+            if (!g_host_large_file_support && f.size >= PartedFile::kFat32PartSize) continue;
+            candidates.push_back(f);
+        }
+        if (candidates.empty()) continue;
+
+        std::vector<RomfsFileMeta> selected;
+        // Tier 1: explicit <mount>:/<target> references in exefs/main (exact path, stem, or directory prefix)
+        if (!mount_refs.empty()) {
+            for (const auto& f : candidates) {
+                const size_t slash = f.rel_path.rfind('/');
+                const std::string dir = (slash == std::string::npos) ? std::string{} : f.rel_path.substr(0, slash);
+                const std::string base = (slash == std::string::npos) ? f.rel_path : f.rel_path.substr(slash + 1);
+                const size_t dot = base.rfind('.');
+                const std::string stem = (dot == std::string::npos) ? base : base.substr(0, dot);
+                const std::string stem_path = dir.empty() ? stem : (dir + "/" + stem);
+                bool hit = false;
+                for (const auto& ref : mount_refs) {
+                    if (f.rel_path == ref || stem_path == ref ||
+                        (f.rel_path.size() > ref.size() + 1 && f.rel_path.compare(0, ref.size(), ref) == 0 && f.rel_path[ref.size()] == '/')) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if (hit) selected.push_back(f);
+            }
+        }
+        // Tier 2: full relative paths found delimited inside exefs/main
+        if (selected.empty() && !scan_blob.empty()) {
+            for (const auto& f : candidates) {
+                if (blob_contains_delimited_path(scan_blob, f.rel_path)) {
+                    selected.push_back(f);
+                }
+            }
+        }
+        // Tier 3: small owner RomFS fallback (<= 512 MiB) when main imports MountRom(name, programIndex, ...)
+        if (selected.empty() && has_mount_rom_idx) {
+            uint64_t total_cand = 0;
+            for (const auto& f : candidates) total_cand += f.size;
+            if (total_cand <= (512ull << 20)) {
+                selected = candidates;
+            }
+        }
+        if (selected.empty()) continue;
+
+        // 6) Stream selected files into out_dir/romfs/<rel_path>
+        uint64_t sel_total = 0;
+        for (const auto& f : selected) sel_total += f.size;
+        uint64_t sel_done = 0;
+        std::vector<uint8_t> copy_buf(4u << 20);
+        const fs::path overlay_root = out_dir / "romfs";
+        fs::create_directories(overlay_root, ec);
+
+        for (const auto& f : selected) {
+            const fs::path dst = overlay_root / fs::u8path(f.rel_path);
+            fs::create_directories(dst.parent_path(), ec);
+            if (fs::is_regular_file(dst, ec) && fs::file_size(dst, ec) == f.size) {
+                sel_done += f.size;
+                out.files_extracted++;
+                out.bytes_extracted += f.size;
+                existing_paths.insert(f.rel_path);
+                if (progress && sel_total > 0) {
+                    progress("Extracting shared Program 0 overlay (" + f.rel_path + ")", double(sel_done) / double(sel_total));
+                }
+                continue;
+            }
+            std::ofstream ofs(dst, std::ios::binary | std::ios::trunc);
+            if (!ofs) {
+                error = "Failed to create shared overlay file: " + f.rel_path;
+                return false;
+            }
+            uint64_t rem = f.size;
+            uint64_t cur = f.data_offset;
+            uint64_t last_rep = sel_done;
+            while (rem > 0) {
+                const size_t chunk = static_cast<size_t>(std::min<uint64_t>(rem, copy_buf.size()));
+                if (!read_virt(cur, copy_buf.data(), chunk)) {
+                    ofs.close();
+                    fs::remove(dst, ec);
+                    return false;
+                }
+                ofs.write(reinterpret_cast<const char*>(copy_buf.data()), std::streamsize(chunk));
+                if (!ofs) {
+                    ofs.close();
+                    fs::remove(dst, ec);
+                    error = "Failed to write shared overlay file: " + f.rel_path;
+                    return false;
+                }
+                cur += chunk;
+                rem -= chunk;
+                sel_done += chunk;
+                out.bytes_extracted += chunk;
+                if (progress && sel_total > 0 && (sel_done - last_rep >= (8u << 20) || rem == 0)) {
+                    last_rep = sel_done;
+                    progress("Extracting shared Program 0 overlay (" + f.rel_path + ")", double(sel_done) / double(sel_total));
+                }
+            }
+            ofs.close();
+            if (!ofs) {
+                fs::remove(dst, ec);
+                error = "Failed to close shared overlay file: " + f.rel_path;
+                return false;
+            }
+            out.files_extracted++;
+            existing_paths.insert(f.rel_path);
+        }
+        out.owner_programs.push_back(op->nca_name);
+    }
+
     return true;
 }
 #endif

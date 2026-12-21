@@ -152,12 +152,25 @@ struct Sw1ProgramEntry {
     std::vector<uint8_t> icon;
 };
 
+struct SharedOverlayResult {
+    uint32_t files_extracted{};
+    uint64_t bytes_extracted{};
+    std::vector<std::string> owner_programs;
+};
+
 void set_host_large_file_support(bool allow_large_files);
 void set_host_target_program_nca(const std::string& nca_name, uint64_t override_title_id,
                                  const std::string& override_title, const std::string& override_publisher,
                                  const std::string& override_version, const std::vector<uint8_t>& override_icon);
 void clear_host_target_program_nca();
 bool list_sw1_programs(const Input& input, const KeySet& keys, std::vector<Sw1ProgramEntry>& out, std::string& error);
+bool extract_sw1_shared_romfs_overlay(const Input& input, const KeySet& keys,
+                                      const std::vector<Sw1ProgramEntry>& all_programs,
+                                      const std::string& target_nca_name,
+                                      const std::filesystem::path& out_dir,
+                                      SharedOverlayResult& out,
+                                      const Sw1Progress& progress,
+                                      std::string& error);
 #endif
 
 } // namespace nx2link
