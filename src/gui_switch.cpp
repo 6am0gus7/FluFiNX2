@@ -420,6 +420,25 @@ int main(int argc,char** argv){
     Framebuffer fb{};if(R_FAILED(framebufferCreate(&fb,nwindowGetDefault(),1280,720,PIXEL_FORMAT_RGBA_8888,2))){if(psm_ok)psmExit();return 1;}framebufferMakeLinear(&fb);
     Flow::SetCardRoot("sdmc:");auto canvas=std::make_unique<SwitchFrontend::Ui::Canvas>();Menu menu;std::unique_ptr<Job> job;std::unique_ptr<MtpSession> mtp;
     bool mtp_dismissed_until_unplug=false,mtp_bg_failed=false,prev_auto_mtp=true;
+    bool keep_awake=false;
+    uint64_t keep_awake_ping_ms=0;
+    auto set_keep_awake=[&](bool on){
+        if(on!=keep_awake){
+            appletSetAutoSleepDisabled(on);
+            appletSetMediaPlaybackState(on);
+            keep_awake=on;
+            if(on){
+                appletReportUserIsActive();
+                keep_awake_ping_ms=mtp_status_now_ms();
+            }
+        }else if(on){
+            const uint64_t now=mtp_status_now_ms();
+            if(now-keep_awake_ping_ms>=30000){
+                appletReportUserIsActive();
+                keep_awake_ping_ms=now;
+            }
+        }
+    };
     std::string menu_path=argc>0&&argv&&argv[0]?argv[0]:Flow::OnCard(Flow::kMenuNro);
     bool startup_error=false;
     try{
@@ -542,7 +561,7 @@ int main(int argc,char** argv){
                     }
                     char lmsg[512]{};
                     const int lrc=lfs_launch(&lg,lmsg,sizeof lmsg);
-                    if(lrc==0){if(psm_ok)psmExit();framebufferClose(&fb);svcExitProcess();}
+                    if(lrc==0){set_keep_awake(false);if(psm_ok)psmExit();framebufferClose(&fb);svcExitProcess();}
                     job->success=false;
                     job->result=lmsg[0]?std::string(lmsg):std::string(menu.tr("Não foi possível iniciar via LayeredFS.","Could not launch via LayeredFS.","No se pudo iniciar con LayeredFS."));
                 }
@@ -712,11 +731,14 @@ int main(int argc,char** argv){
         if(!job&&!mtp&&!leave&&!docked&&!mtp_bg_failed&&!mtp_dismissed_until_unplug&&menu.auto_mtp_enabled()&&menu.in_library()){
             start_mtp(true);
         }
+        // Keep console awake while foreground MTP or any background operation is active (never while idle).
+        set_keep_awake(bool(job)||(mtp&&!mtp->background));
         menu.draw(*canvas);if(!present(fb,*canvas))break;
     }
     // Do not release shared buffers while a native worker still owns them.
     if(mtp){mtp->stop=1;threadWaitForExit(&mtp->thread);threadClose(&mtp->thread);mtp.reset();}
     if(job){job->cancel.store(true);threadWaitForExit(&job->thread);threadClose(&job->thread);}
+    set_keep_awake(false);
     if(leave)launch_trace("frontend.exit.for.next_app");
     if(psm_ok)psmExit();
     framebufferClose(&fb);return 0;
