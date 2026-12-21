@@ -47,7 +47,12 @@ def main():
         run([cc,'-c','-O2','-fPIE','-mcpu=cortex-a78c+crypto','-mtp=soft','-ffunction-sections','-fdata-sections','-DNX2_LOADER',generated,'-o',zbic_obj])
         lfs_obj=out/'lfs_run.o'
         run([cc,'-c','-O2','-fPIE','-mcpu=cortex-a78c+crypto','-mtp=soft','-ffunction-sections','-fdata-sections','-D__SWITCH__','-D__SWITCH2__',f'-isystem',f'{sdk}/libounce/include','-Isrc/lfs','src/lfs/lfs_run.c','-o',lfs_obj])
-        run([a.compiler,*flags,*common,'src/program.cpp','src/cache.cpp','src/loader_probe.cpp','src/gui_switch.cpp','src/launch_trace.cpp','src/update.cpp','src/http.cpp','src/https_switch.cpp','src/layout.cpp','build/switch2/zstd.o',zbic_obj,lfs_obj,obj,f'-L{sdk}/libounce/lib',f'-L{sdk}/portlibs/switch2/lib','-lkaihen','-lounce_core' if a.allocator=='newlib' else '-lnx','-Wl,--gc-sections',f'-Wl,-Map,{mapfile}','-o',elf])
+        mtp_objs=[]
+        for mtp_src in ('dataset','objdb','shared_file','status','usb_transport','mtp'):
+            mobj=out/f'mtp_{mtp_src}.o'
+            run([cc,'-c','-std=gnu11','-O2','-fPIE','-mcpu=cortex-a78c+crypto','-mtp=soft','-ffunction-sections','-fdata-sections','-Wall','-Wextra','-Wno-unused-parameter','-D__SWITCH__','-D__SWITCH2__',f'-isystem',f'{sdk}/libounce/include','-Isrc/mtp',f'src/mtp/{mtp_src}.c','-o',mobj])
+            mtp_objs.append(mobj)
+        run([a.compiler,*flags,*common,'src/program.cpp','src/cache.cpp','src/loader_probe.cpp','src/gui_switch.cpp','src/launch_trace.cpp','src/update.cpp','src/http.cpp','src/https_switch.cpp','src/layout.cpp','build/switch2/zstd.o',zbic_obj,lfs_obj,*mtp_objs,obj,f'-L{sdk}/libounce/lib',f'-L{sdk}/portlibs/switch2/lib','-lkaihen','-lounce_core' if a.allocator=='newlib' else '-lnx','-Wl,--gc-sections',f'-Wl,-Map,{mapfile}','-o',elf])
         map_text=mapfile.read_text(errors='replace')
         if a.allocator=='newlib' and ('libounce_core.a' not in map_text or 'malloc_init.o' in map_text or '__mi_theap_default' in map_text):
             raise RuntimeError('Frontend allocator does not match requested newlib baseline')

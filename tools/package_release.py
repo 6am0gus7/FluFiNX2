@@ -28,7 +28,7 @@ Pokopia splitado validado no console: imagem, audio, controles, salvar e carrega
 Outros jogos e a atualizacao via TLS ainda exigem validacao especifica no hardware.
 '''
     archive=out/f'N-Launcher-v{version}-Switch2.zip'
-    licenses={'LICENSE':ROOT/'LICENSE','menu-GPL-2.0-or-later.txt':ROOT/'third_party/nx2-flow/menu/LICENSE','loader-MIT.txt':ROOT/'third_party/nx2-flow/loader/LICENSE','NotoSans-OFL.txt':ROOT/'third_party/noto-sans/OFL.txt','Zstandard-BSD.txt':ROOT/'third_party/zstd/LICENSE','standin-GPL-2.0-only.txt':ROOT/'third_party/kaihen-standin/LICENSE','libkaihen-ISC.txt':ROOT/'third_party/kaihen-standin/libkaihen/LICENSE'}
+    licenses={'LICENSE':ROOT/'LICENSE','menu-GPL-2.0-or-later.txt':ROOT/'third_party/nx2-flow/menu/LICENSE','loader-MIT.txt':ROOT/'third_party/nx2-flow/loader/LICENSE','NotoSans-OFL.txt':ROOT/'third_party/noto-sans/OFL.txt','Zstandard-BSD.txt':ROOT/'third_party/zstd/LICENSE','standin-GPL-2.0-only.txt':ROOT/'third_party/kaihen-standin/LICENSE','libkaihen-ISC.txt':ROOT/'third_party/kaihen-standin/libkaihen/LICENSE','kai-mtp-ISC.txt':ROOT/'third_party/kai-mtp/LICENSE'}
     def add(z,name,body):
         info=zipfile.ZipInfo(name,(2026,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,body)
     with zipfile.ZipFile(archive,'w') as z:

@@ -219,6 +219,9 @@ void Menu::open_memory(){
 }
 void Menu::offer_update(const std::string& version,uint64_t size){working=false;update_version=version;update_size=size;screen=Screen::Update;}
 void Menu::offer_restart(){working=false;screen=Screen::Restart;}
+void Menu::open_mtp(const MtpView& view){working=false;cancel=false;mtp_stopping=false;mtp_view=view;screen=Screen::Mtp;}
+void Menu::update_mtp(const MtpView& view){mtp_view=view;}
+void Menu::close_mtp(){mtp_stopping=false;screen=Screen::Library;scan();}
 void Menu::load_game_mods(const Flow::Game& g){
     mod_entries.clear();
     if(g.id.empty())return;
@@ -338,6 +341,13 @@ bool Menu::begin_startup_check(Action requested,bool operation_active){
 void Menu::finish_auto_check(bool failed,bool canceled){working=false;cancel=false;screen=Screen::Library;update_notice=failed&&!canceled?tr("Não foi possível verificar atualizações. R permite tentar novamente.","Could not check for updates. Press R to try again."):"";}
 Request Menu::update(Keys k){
     if(working){if(k.b)cancel=true;return {};}
+    if(screen==Screen::Mtp){
+        if(k.b&&!mtp_stopping){
+            mtp_stopping=true;
+            return {Action::StopMtp,{}};
+        }
+        return {};
+    }
     if(screen==Screen::Settings){
         if(k.b){screen=Screen::Library;return {};}
         if(k.up)settings_cursor=(settings_cursor+5)%6;
@@ -651,6 +661,7 @@ Request Menu::update(Keys k){
     if(k.plus)return {Action::Exit,{}};
     if(k.r){update_notice.clear();return {Action::CheckUpdate,{},{}};}
     if(k.l){settings_cursor=0;screen=Screen::Settings;return {};}
+    if(k.zl)return {Action::StartMtp,{}};
     if(k.zr){
         library_filter=(library_filter+1)%3;
         auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
@@ -706,6 +717,7 @@ void Menu::draw(Canvas& c){
     c.FillRect(115,101,1128,1,line);
     const char* filter_label=library_filter==1?tr("Pasta atual","Current folder"):library_filter==2?tr("Extraídos","Extracted"):tr("Todos","All");
     text(c,116,139,tr("BIBLIOTECA","LIBRARY"),13,accent);
+    text(c,380,139,tr("ZL  USB (MTP)","ZL  USB (MTP)"),14,accent);
     text(c,620,139,std::string(tr("ZR  Filtro: ","ZR  Filter: "))+filter_label,14,library_filter?accent:muted);
     text(c,875,139,tr("L  Ajustes","L  Settings"),14,muted);
     text(c,1050,139,std::to_string(games.size())+tr(" jogos encontrados"," games found"),14,muted);
@@ -748,6 +760,123 @@ void Menu::draw(Canvas& c){
     text(c,641,692,tr("−  Pasta","−  Folder"),18,muted);text(c,813,692,tr("R  Atualizações","R  Updates"),18,muted);text(c,1123,692,tr("+  Sair","+  Exit"),18,muted);
     if(screen!=Screen::Library){
         c.FillRect(0,0,1280,720,MakeColor(0,0,0,185));
+        if(screen==Screen::Mtp){
+            const u32 amber=MakeColor(255,196,102),coral=MakeColor(255,136,120),sky=MakeColor(96,198,255);
+            c.FillRoundRect(180,78,920,564,22,panel);
+            text(c,214,122,tr("Modo USB (MTP)","USB Mode (MTP)"),28);
+            text(c,214,148,tr("Transferência de arquivos via cabo USB-C (somente USB, sem rede)","USB-C cable file transfer (USB only, no network)"),15,muted);
+            const char* badge_text=mtp_stopping
+                ?tr("Encerrando…","Stopping…")
+                :mtp_view.state==MtpView::State::Error?tr("Erro USB","USB Error")
+                :mtp_view.state==MtpView::State::Transfer?tr("Transf. ativa","Transferring")
+                :mtp_view.state==MtpView::State::Session?tr("Sessão MTP ativa","MTP Session Open")
+                :mtp_view.state==MtpView::State::Connected?tr("USB conectado","USB Connected")
+                :mtp_view.state==MtpView::State::WaitingCable?tr("Aguardando cabo","Waiting for cable")
+                :tr("Iniciando USB…","Starting USB…");
+            const u32 badge_col=mtp_stopping?amber
+                :mtp_view.state==MtpView::State::Error?coral
+                :mtp_view.state==MtpView::State::Transfer?accent
+                :mtp_view.state==MtpView::State::Session?accent
+                :mtp_view.state==MtpView::State::Connected?sky
+                :amber;
+            c.FillRoundRect(822,96,246,38,19,bg);
+            c.FillRoundRect(838,110,10,10,5,badge_col);
+            text(c,858,121,fit(badge_text,196,16),16,badge_col);
+
+            // Connection link + SD capacity card
+            c.FillRoundRect(212,168,856,60,12,bg);
+            const char* usb_label=mtp_view.usb_mps>=1024?tr("Conexão: USB 3.0 SuperSpeed","Link: USB 3.0 SuperSpeed")
+                :mtp_view.usb_mps>=512?tr("Conexão: USB 2.0 High-Speed","Link: USB 2.0 High-Speed")
+                :mtp_view.usb_mps>=64?tr("Conexão: USB 1.1 Full-Speed","Link: USB 1.1 Full-Speed")
+                :tr("Conexão: Nenhum PC detectado","Link: No PC detected");
+            text(c,232,205,usb_label,17,mtp_view.usb_mps?white:muted);
+            if(mtp_view.sd_total>0){
+                const std::string sd_str=std::string(tr("SD livre: ","SD free: "))+Flow::HumanSize(mtp_view.sd_free)+" / "+Flow::HumanSize(mtp_view.sd_total);
+                text(c,675,205,fit(sd_str,375,16),16,muted);
+            }
+
+            // Current transfer / instructions card
+            c.FillRoundRect(212,242,856,122,12,bg);
+            if(mtp_view.state==MtpView::State::Error){
+                text(c,232,274,tr("Não foi possível iniciar o servidor USB MTP","Could not start USB MTP server"),19,coral);
+                int ey=304;
+                for(const auto& row:WrapLines(font,mtp_view.error.empty()?tr("Serviço usb:ds indisponível nesta sessão.","usb:ds service unavailable in this session."):mtp_view.error,16,816)){
+                    text(c,232,ey,row,16,muted);ey+=22;if(ey>354)break;
+                }
+            }else if(mtp_view.state==MtpView::State::Transfer){
+                const char* dir_label=mtp_view.dir==MtpView::Dir::ToSwitch?tr("PC -> Switch","PC -> Switch")
+                    :mtp_view.dir==MtpView::Dir::ToPc?tr("Switch -> PC","Switch -> PC")
+                    :tr("SD -> SD","SD -> SD");
+                const u32 dir_col=mtp_view.dir==MtpView::Dir::ToSwitch?accent:sky;
+                c.FillRoundRect(232,257,124,26,8,panel);
+                text(c,245,275,dir_label,14,dir_col);
+                text(c,370,276,fit(mtp_view.filename.empty()?tr("Transferindo…","Transferring…"):mtp_view.filename,676,19),19,white);
+                c.FillRoundRect(232,301,816,12,6,line);
+                const bool known_total=mtp_view.total>0&&mtp_view.total!=UINT64_MAX;
+                if(known_total){
+                    const float frac=std::clamp(static_cast<float>(double(mtp_view.done)/double(mtp_view.total)),0.0f,1.0f);
+                    const int bw=std::max(8,static_cast<int>(816.0f*frac));
+                    c.FillRoundRect(232,301,bw,12,6,accent);
+                }else{
+                    const int bx=232+int((frames%90)/90.0f*616);
+                    c.FillRoundRect(bx,301,200,12,6,accent);
+                }
+                std::string prog=Flow::HumanSize(mtp_view.done);
+                if(known_total){
+                    const int pct=std::min(100,static_cast<int>((double(mtp_view.done)*100.0)/double(mtp_view.total)));
+                    prog+=" / "+Flow::HumanSize(mtp_view.total)+" ("+std::to_string(pct)+"%)";
+                }
+                text(c,232,344,prog,17,white);
+                if(mtp_view.speed_mib_s>0.05){
+                    char spd[48];std::snprintf(spd,sizeof spd,"%.1f MiB/s",mtp_view.speed_mib_s);
+                    text(c,920,344,spd,18,accent);
+                }
+            }else if(mtp_view.state==MtpView::State::Connected||mtp_view.state==MtpView::State::Session){
+                text(c,232,276,tr("Pronto para transferir arquivos","Ready to transfer files"),20,accent);
+                const char* info=tr(
+                    "Abra \"Nintendo Switch 2\" no Explorador de arquivos do PC para copiar jogos ou pastas na SD. Ao sair com B, a biblioteca será recarregada automaticamente.",
+                    "Open \"Nintendo Switch 2\" in your PC file explorer to copy games or folders to the SD card. Pressing B closes MTP and refreshes your library automatically.");
+                int iy=306;for(const auto& row:WrapLines(font,info,16,816)){text(c,232,iy,row,16,muted);iy+=23;if(iy>356)break;}
+            }else{
+                text(c,232,276,tr("Conecte o cabo USB-C ao PC","Connect the USB-C cable to your PC"),20,white);
+                const char* info=tr(
+                    "Use um cabo USB-C de dados na porta inferior do console. O dispositivo aparecerá como armazenamento MTP padrão, sem instalar drivers adicionais.",
+                    "Use a USB-C data cable in the bottom port of the console. It appears as a standard MTP device with no extra drivers required.");
+                int iy=306;for(const auto& row:WrapLines(font,info,16,816)){text(c,232,iy,row,16,muted);iy+=23;if(iy>356)break;}
+            }
+
+            // Session totals row
+            c.FillRoundRect(212,378,420,58,10,bg);
+            text(c,232,400,tr("RECEBIDO (PC -> SD)","RECEIVED (PC -> SD)"),12,accent);
+            text(c,232,424,std::to_string(mtp_view.files_to_switch)+tr(" arquivos · "," files · ")+Flow::HumanSize(mtp_view.bytes_to_switch),17,white);
+
+            c.FillRoundRect(648,378,420,58,10,bg);
+            text(c,668,400,tr("ENVIADO (SD -> PC)","SENT (SD -> PC)"),12,sky);
+            text(c,668,424,std::to_string(mtp_view.files_to_pc)+tr(" arquivos · "," files · ")+Flow::HumanSize(mtp_view.bytes_to_pc),17,white);
+
+            // Recent activity log
+            c.FillRoundRect(212,450,856,120,12,bg);
+            text(c,232,472,tr("ATIVIDADE RECENTE","RECENT ACTIVITY"),12,accent);
+            if(mtp_view.logs.empty()){
+                text(c,232,504,tr("Aguardando eventos USB/MTP…","Waiting for USB/MTP events…"),15,muted);
+            }else{
+                const std::size_t max_show=4;
+                const std::size_t start=mtp_view.logs.size()>max_show?mtp_view.logs.size()-max_show:0;
+                int ly=498;
+                for(std::size_t i=start;i<mtp_view.logs.size();++i){
+                    const bool is_err=mtp_view.logs[i].rfind("!!",0)==0;
+                    text(c,232,ly,fit(mtp_view.logs[i],816,15),15,is_err?coral:(i+1==mtp_view.logs.size()?white:muted));
+                    ly+=21;
+                }
+            }
+
+            // Footer instruction
+            text(c,214,612,mtp_stopping
+                ?tr("Encerrando transferência de arquivos com segurança…","Safely stopping file transfer…")
+                :tr("B  Pressione B para parar a transferência de arquivos e voltar","B  Press B to stop file transfer and return"),
+                18,mtp_stopping?amber:accent);
+            return;
+        }
         c.FillRoundRect(238,126,805,476,22,panel);
         if(screen==Screen::Settings){
             text(c,270,170,tr("Ajustes do aplicativo","App settings"),26);

@@ -16,7 +16,11 @@ extern "C" { struct CpuWindow; CpuWindow* cpuwinGet(NWindow*); Result cpuwinWait
 #include "nx2link/sw1_container.hpp"
 #include "lfs/lfs_run.h"
 #include "lfs/standin_nso.h"
+#include "mtp/mtp.h"
+#include "mtp/status.h"
+#include "mtp/transport.h"
 #include <atomic>
+#include <sys/statvfs.h>
 #include <memory>
 #include <mutex>
 #include <cstring>
@@ -105,6 +109,95 @@ struct Job {
     void status(std::string s){std::lock_guard<std::mutex> guard(lock);message=std::move(s);}
     const char* tr(const char* pt,const char* en)const{return english?en:pt;}
 };
+struct MtpSession {
+    Thread thread{};
+    volatile int stop{};
+    std::atomic<bool> done{};
+    uint64_t sd_free{};
+    uint64_t sd_total{};
+    uint64_t sd_checked_ms{};
+};
+void refresh_mtp_sd(MtpSession& sess,bool force){
+    const uint64_t now=mtp_status_now_ms();
+    if(!force&&sess.sd_checked_ms&&now-sess.sd_checked_ms<3000)return;
+    sess.sd_checked_ms=now;
+    struct statvfs v{};
+    if(statvfs("sdmc:/",&v)==0){
+        sess.sd_total=static_cast<uint64_t>(v.f_blocks)*static_cast<uint64_t>(v.f_frsize);
+        sess.sd_free=static_cast<uint64_t>(v.f_bavail)*static_cast<uint64_t>(v.f_frsize);
+    }
+}
+void mtp_worker(void* arg){
+    auto& sess=*static_cast<MtpSession*>(arg);
+    tp_set_stop_flag(&sess.stop);
+    tp_set_serial("NLAUNCHER01");
+    if(tp_init()!=TP_OK){
+        mtp_status_set_error("usb:ds failed at %s (0x%08X)",tp_last_step(),static_cast<unsigned>(tp_last_result()));
+        sess.done.store(true);
+        return;
+    }
+    mtp_config_t cfg{};
+    cfg.root_path="sdmc:";
+    cfg.storage_desc="SD Card";
+    cfg.manufacturer="Nintendo";
+    cfg.model="Switch 2";
+    cfg.friendly_name="Nintendo Switch 2";
+    cfg.version=NX2LINK_VERSION;
+    cfg.serial="NLAUNCHER01";
+    cfg.stop=&sess.stop;
+    if(!mtp_init(&cfg)){
+        mtp_status_set_error("Could not allocate USB MTP buffers (out of memory)");
+        tp_exit();
+        sess.done.store(true);
+        return;
+    }
+    mtp_run();
+    mtp_exit();
+    tp_exit();
+    sess.done.store(true);
+}
+nlauncher::MtpView build_mtp_view(MtpSession& sess){
+    mtp_status_t st{};
+    mtp_status_snapshot(&st);
+    if(st.state!=MTP_ST_TRANSFER)refresh_mtp_sd(sess,false);
+    nlauncher::MtpView v{};
+    switch(st.state){
+        case MTP_ST_STARTING:      v.state=nlauncher::MtpView::State::Starting; break;
+        case MTP_ST_WAITING_CABLE: v.state=nlauncher::MtpView::State::WaitingCable; break;
+        case MTP_ST_CONNECTED:     v.state=nlauncher::MtpView::State::Connected; break;
+        case MTP_ST_SESSION:       v.state=nlauncher::MtpView::State::Session; break;
+        case MTP_ST_TRANSFER:      v.state=nlauncher::MtpView::State::Transfer; break;
+        case MTP_ST_ERROR:         v.state=nlauncher::MtpView::State::Error; break;
+    }
+    switch(st.dir){
+        case MTP_DIR_NONE:      v.dir=nlauncher::MtpView::Dir::None; break;
+        case MTP_DIR_TO_PC:     v.dir=nlauncher::MtpView::Dir::ToPc; break;
+        case MTP_DIR_TO_SWITCH: v.dir=nlauncher::MtpView::Dir::ToSwitch; break;
+        case MTP_DIR_COPY:      v.dir=nlauncher::MtpView::Dir::Copy; break;
+    }
+    v.usb_mps=st.usb_speed_mps;
+    v.error=st.error;
+    v.filename=st.name;
+    v.done=st.done;
+    v.total=st.total;
+    if(st.state==MTP_ST_TRANSFER&&st.done>0){
+        const uint64_t now=mtp_status_now_ms();
+        const uint64_t elapsed=now>st.start_ms?now-st.start_ms:0;
+        if(elapsed>=200)v.speed_mib_s=(double(st.done)/(1024.0*1024.0))/(double(elapsed)/1000.0);
+    }
+    v.bytes_to_switch=st.bytes_to_switch;
+    v.bytes_to_pc=st.bytes_to_pc;
+    v.files_to_switch=st.files_to_switch;
+    v.files_to_pc=st.files_to_pc;
+    v.sd_free=sess.sd_free;
+    v.sd_total=sess.sd_total;
+    const uint32_t first=st.log_head>MTP_STATUS_LOG_LINES?st.log_head-MTP_STATUS_LOG_LINES:0;
+    for(uint32_t i=first;i<st.log_head;++i){
+        const char* line=st.log[i%MTP_STATUS_LOG_LINES];
+        if(line[0])v.logs.emplace_back(line);
+    }
+    return v;
+}
 // The game's DLC packages extracted into <its folder>/aoc: each one's data as a folder of parts, served to the game from the
 // card by the service stand-in; nothing is installed on the console. Of several packages of one DLC, the newest (its content
 // meta's version; when equal, the one already extracted). One that can't be used (another game's, compressed, unreadable) is
@@ -304,7 +397,7 @@ int main(int argc,char** argv){
     using namespace nlauncher;
     padConfigureInput(1,HidNpadStyleSet_NpadStandard);PadState pad;padInitializeDefault(&pad);
     Framebuffer fb{};if(R_FAILED(framebufferCreate(&fb,nwindowGetDefault(),1280,720,PIXEL_FORMAT_RGBA_8888,2)))return 1;framebufferMakeLinear(&fb);
-    Flow::SetCardRoot("sdmc:");auto canvas=std::make_unique<SwitchFrontend::Ui::Canvas>();Menu menu;std::unique_ptr<Job> job;
+    Flow::SetCardRoot("sdmc:");auto canvas=std::make_unique<SwitchFrontend::Ui::Canvas>();Menu menu;std::unique_ptr<Job> job;std::unique_ptr<MtpSession> mtp;
     std::string menu_path=argc>0&&argv&&argv[0]?argv[0]:Flow::OnCard(Flow::kMenuNro);
     bool startup_error=false;
     try{
@@ -319,7 +412,7 @@ int main(int argc,char** argv){
     while(appletMainLoop()){
         padUpdate(&pad);auto bits=padGetButtonsDown(&pad);Keys k;
         k.a=bits&HidNpadButton_A;k.b=bits&HidNpadButton_B;k.x=bits&HidNpadButton_X;k.y=bits&HidNpadButton_Y;k.plus=bits&HidNpadButton_Plus;k.minus=bits&HidNpadButton_Minus;
-        k.r=bits&HidNpadButton_R;k.l=bits&HidNpadButton_L;k.zr=bits&HidNpadButton_ZR;
+        k.r=bits&HidNpadButton_R;k.l=bits&HidNpadButton_L;k.zl=bits&HidNpadButton_ZL;k.zr=bits&HidNpadButton_ZR;
         if(startup_error){if(k.b||k.plus)break;menu.draw(*canvas);if(!present(fb,*canvas))break;continue;}
         k.up=bits&HidNpadButton_AnyUp;k.down=bits&HidNpadButton_AnyDown;k.left=bits&HidNpadButton_AnyLeft;k.right=bits&HidNpadButton_AnyRight;
         bool completed_job=false;
@@ -437,13 +530,47 @@ int main(int argc,char** argv){
                 job.reset();completed_job=true;
             }else{std::lock_guard<std::mutex> guard(job->lock);menu.report(job->request.action==Action::CheckUpdate||job->request.action==Action::InstallUpdate?menu.tr("Atualizações","Updates"):menu.tr("Preparando e verificando","Preparing and verifying"),job->message,true,job->fraction.load());}
         }
+        if(mtp){
+            menu.update_mtp(build_mtp_view(*mtp));
+            if(menu.mtp_stopping_requested()&&mtp->done.load()){
+                threadWaitForExit(&mtp->thread);threadClose(&mtp->thread);
+                mtp.reset();
+                menu.close_mtp();
+                completed_job=true;
+            }
+        }
         if(leave)break;
         // A newly displayed update prompt requires a fresh confirmation press.
         if(completed_job)k={};
-        auto req=menu.update(k);bool automatic_request=menu.begin_startup_check(req.action,bool(job));
+        auto req=menu.update(k);bool automatic_request=menu.begin_startup_check(req.action,bool(job)||bool(mtp));
         if(automatic_request)req.action=Action::CheckUpdate;
         if(req.action==Action::Exit)break;
-        if(req.action==Action::Restart){
+        if(req.action==Action::StartMtp){
+            if(!job&&!mtp){
+                mtp=std::make_unique<MtpSession>();
+                mtp_status_init();
+                refresh_mtp_sd(*mtp,true);
+                auto rc=threadCreate(&mtp->thread,mtp_worker,mtp.get(),nullptr,0x40000,0x2c,-2);
+                if(R_SUCCEEDED(rc)){rc=threadStart(&mtp->thread);if(R_FAILED(rc))threadClose(&mtp->thread);}
+                if(R_FAILED(rc)){
+                    mtp.reset();
+                    menu.report(menu.tr("Não foi possível iniciar MTP","Could not start MTP"),menu.tr("Não foi possível criar a thread USB MTP.","Could not create the USB MTP thread."));
+                }else{
+                    menu.open_mtp(build_mtp_view(*mtp));
+                }
+            }
+        }else if(req.action==Action::StopMtp){
+            if(mtp){
+                mtp->stop=1;
+                if(mtp->done.load()){
+                    threadWaitForExit(&mtp->thread);threadClose(&mtp->thread);
+                    mtp.reset();
+                    menu.close_mtp();
+                }
+            }else{
+                menu.close_mtp();
+            }
+        }else if(req.action==Action::Restart){
             const std::string args="\""+menu_path+"\"";
             if(R_SUCCEEDED(envSetNextLoad(menu_path.c_str(),args.c_str()))){leave=true;break;}
             menu.offer_restart();
@@ -482,6 +609,7 @@ int main(int argc,char** argv){
         menu.draw(*canvas);if(!present(fb,*canvas))break;
     }
     // Do not release shared buffers while a native worker still owns them.
+    if(mtp){mtp->stop=1;threadWaitForExit(&mtp->thread);threadClose(&mtp->thread);mtp.reset();}
     if(job){job->cancel.store(true);threadWaitForExit(&job->thread);threadClose(&job->thread);}
     if(leave)launch_trace("frontend.exit.for.next_app");
     framebufferClose(&fb);return 0;
