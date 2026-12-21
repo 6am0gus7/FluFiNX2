@@ -235,14 +235,83 @@ std::vector<uint8_t> wrap_pfs0_many(const std::vector<std::pair<std::string, std
     return out;
 }
 
+std::vector<uint8_t> make_synthetic_npdm(uint64_t tid, uint64_t content_owner_id = 0) {
+    // META (0x80) + ACI0 (0x40 + FAH)
+    const uint32_t fah_sz = content_owner_id ? 40u : 28u;
+    const uint32_t aci_sz = 0x40u + fah_sz;
+    std::vector<uint8_t> npdm(0x80u + aci_sz, 0);
+    std::memcpy(npdm.data(), "META", 4);
+    npdm[0x0C] = 0x07; // 64-bit, 39-bit aspace
+    wr32(npdm.data() + 0x70, 0x80);
+    wr32(npdm.data() + 0x74, aci_sz);
+    uint8_t* aci = npdm.data() + 0x80;
+    std::memcpy(aci, "ACI0", 4);
+    wr64(aci + 0x10, tid);
+    wr32(aci + 0x20, 0x40);
+    wr32(aci + 0x24, fah_sz);
+    uint8_t* fah = aci + 0x40;
+    wr32(fah, 1); // FAH version
+    if (content_owner_id) {
+        wr32(fah + 12, 28); // content_owner offset
+        wr32(fah + 16, 12); // content_owner size (u32 count + u64 id)
+        wr32(fah + 28, 1);
+        wr64(fah + 32, content_owner_id);
+    }
+    return npdm;
+}
+
+std::vector<uint8_t> make_synthetic_flat_romfs(const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files) {
+    // Root directory entry (0x18 bytes) + flat file entries at root + data starting at 0x200
+    std::vector<uint8_t> dir_tbl(0x18, 0);
+    wr32(dir_tbl.data() + 0, 0);
+    wr32(dir_tbl.data() + 4, 0xFFFFFFFFu);
+    wr32(dir_tbl.data() + 8, 0xFFFFFFFFu);
+    wr32(dir_tbl.data() + 12, files.empty() ? 0xFFFFFFFFu : 0u);
+    wr32(dir_tbl.data() + 16, 0xFFFFFFFFu);
+    wr32(dir_tbl.data() + 20, 0);
+
+    std::vector<uint8_t> file_tbl;
+    std::vector<uint8_t> data;
+    for (size_t i = 0; i < files.size(); ++i) {
+        const auto& [name, content] = files[i];
+        const size_t entry_sz = 0x20 + ((name.size() + 3) & ~size_t(3));
+        const size_t off = file_tbl.size();
+        file_tbl.resize(off + entry_sz, 0);
+        const uint32_t next_off = (i + 1 < files.size()) ? uint32_t(off + entry_sz) : 0xFFFFFFFFu;
+        wr32(file_tbl.data() + off + 0, 0); // parent = root
+        wr32(file_tbl.data() + off + 4, next_off);
+        wr64(file_tbl.data() + off + 8, data.size());
+        wr64(file_tbl.data() + off + 16, content.size());
+        wr32(file_tbl.data() + off + 24, 0xFFFFFFFFu);
+        wr32(file_tbl.data() + off + 28, uint32_t(name.size()));
+        std::memcpy(file_tbl.data() + off + 0x20, name.data(), name.size());
+        data.insert(data.end(), content.begin(), content.end());
+        while (data.size() & 0xF) data.push_back(0);
+    }
+
+    const uint64_t data_off = 0x200;
+    const uint64_t dir_off = data_off + data.size();
+    const uint64_t file_off = dir_off + dir_tbl.size();
+    std::vector<uint8_t> out(static_cast<size_t>(file_off + file_tbl.size()), 0);
+    wr64(out.data() + 0x00, 0x50);
+    wr64(out.data() + 0x18, dir_off);
+    wr64(out.data() + 0x20, dir_tbl.size());
+    wr64(out.data() + 0x38, file_off);
+    wr64(out.data() + 0x40, file_tbl.size());
+    wr64(out.data() + 0x48, data_off);
+    if (!data.empty()) std::memcpy(out.data() + data_off, data.data(), data.size());
+    std::memcpy(out.data() + dir_off, dir_tbl.data(), dir_tbl.size());
+    if (!file_tbl.empty()) std::memcpy(out.data() + file_off, file_tbl.data(), file_tbl.size());
+    return out;
+}
+
 std::vector<uint8_t> make_synthetic_program_nca(const uint8_t header_key[32], const uint8_t kak0[16],
                                                 uint64_t title_id, uint32_t content_index,
                                                 const std::vector<uint8_t>& main_bytes,
-                                                const std::vector<uint8_t>& romfs_bytes) {
+                                                const std::vector<uint8_t>& romfs_bytes,
+                                                uint64_t content_owner_id = 0) {
     const uint8_t body_key[16] = {2,4,6,8,10,12,14,16,1,3,5,7,9,11,13,15};
-    std::vector<uint8_t> npdm(0x80, 0);
-    std::memcpy(npdm.data(), "META", 4);
-    npdm[0x0C] = 0x01; // 64-bit
+    std::vector<uint8_t> npdm = make_synthetic_npdm(title_id, content_owner_id);
     std::vector<uint8_t> exefs = wrap_pfs0_two("main", main_bytes, "main.npdm", npdm);
     const size_t exefs_raw = exefs.size();
     exefs.resize((exefs.size() + 0x1FF) & ~size_t(0x1FF), 0);
@@ -610,6 +679,79 @@ int main(int argc, char** argv) {
             assert(rgot == romfs1);
         }
         clear_host_target_program_nca();
+    }
+
+    // 10) Multi-program shared Program 0 RomFS overlay extraction (rom0:/... assets)
+    {
+        const uint64_t coll_tid = 0x0100998877770000ull;
+        const std::vector<uint8_t> p0_hed = {'H','E','D','_','D','A','T','A','_','0','1'};
+        const std::vector<uint8_t> p0_pkg = {'P','K','G','_','P','A','Y','L','O','A','D','_','S','H','A','R','E','D'};
+        const std::vector<uint8_t> p0_unused = {'M','O','V','I','E','_','U','N','U','S','E','D'};
+        const std::vector<uint8_t> p0_conflict = {'P','0','_','C','O','N','F','L','I','C','T'};
+        const std::vector<uint8_t> p1_conflict = {'P','1','_','O','W','N','_','F','I','L','E'};
+
+        const auto romfs0 = make_synthetic_flat_romfs({
+            {"SharedMenu.hed", p0_hed},
+            {"SharedMenu.pkg", p0_pkg},
+            {"UnusedBig.mp4", p0_unused},
+            {"Conflict.bin", p0_conflict},
+        });
+        const auto romfs1 = make_synthetic_flat_romfs({
+            {"Conflict.bin", p1_conflict},
+            {"Game1.pkg", {'G','A','M','E','1'}},
+        });
+
+        const std::string main0_s = "PROG0_LAUNCHER";
+        // Program 1 references rom0:/SharedMenu (matches .hed and .pkg) but NOT UnusedBig.mp4
+        static const char main1_raw[] = "PROG1\0rom0:/SharedMenu\0rom:/Game1\0_ZN2nn2fs8MountRomEPKciPvm\0";
+        const std::vector<uint8_t> main0(main0_s.begin(), main0_s.end());
+        const std::vector<uint8_t> main1(main1_raw, main1_raw + sizeof(main1_raw) - 1);
+
+        const auto p0_nca = make_synthetic_program_nca(hkey, kak0, coll_tid, 0, main0, romfs0, 0);
+        const auto p1_nca = make_synthetic_program_nca(hkey, kak0, coll_tid + 1, 0, main1, romfs1, coll_tid);
+        const auto c0_nca = make_synthetic_control_nca(hkey, kak0, coll_tid, "Synthetic Shared Collection", "1.0.0");
+
+        const auto multi_nsp = wrap_pfs0_many({
+            {"11111111111111111111111111111111.nca", p0_nca},
+            {"22222222222222222222222222222222.nca", p1_nca},
+            {"33333333333333333333333333333333.nca", c0_nca},
+        });
+        const fs::path multi_path = root / "multi_shared_rom0.nsp";
+        write_bytes(multi_path, multi_nsp.data(), multi_nsp.size());
+
+        std::vector<Sw1ProgramEntry> progs;
+        assert(list_sw1_programs(Input(multi_path), keys, progs, err));
+        assert(progs.size() == 2);
+        assert(progs[0].title_id == coll_tid && progs[1].title_id == coll_tid + 1);
+
+        set_host_large_file_support(true);
+        set_host_target_program_nca(progs[1].nca_name, progs[1].title_id, progs[1].title,
+                                    progs[1].publisher, progs[1].version, progs[1].icon);
+        Sw1ExtractInfo ei1;
+        const fs::path out1 = root / "multi_shared_out1";
+        assert(extract_sw1_for_layered(Input(multi_path), keys, out1, ei1, nullptr, err, nullptr, true));
+        clear_host_target_program_nca();
+
+        SharedOverlayResult ov;
+        assert(extract_sw1_shared_romfs_overlay(Input(multi_path), keys, progs, progs[1].nca_name, out1, ov, nullptr, err));
+        assert(ov.files_extracted == 2);
+        assert(ov.bytes_extracted == p0_hed.size() + p0_pkg.size());
+        assert(fs::is_regular_file(out1 / "romfs" / "SharedMenu.hed"));
+        assert(fs::is_regular_file(out1 / "romfs" / "SharedMenu.pkg"));
+        assert(!fs::exists(out1 / "romfs" / "UnusedBig.mp4"));
+        assert(!fs::exists(out1 / "romfs" / "Conflict.bin"));
+        {
+            std::ifstream fh(out1 / "romfs" / "SharedMenu.hed", std::ios::binary);
+            std::vector<uint8_t> got_h((std::istreambuf_iterator<char>(fh)), std::istreambuf_iterator<char>());
+            assert(got_h == p0_hed);
+            std::ifstream fp(out1 / "romfs" / "SharedMenu.pkg", std::ios::binary);
+            std::vector<uint8_t> got_p((std::istreambuf_iterator<char>(fp)), std::istreambuf_iterator<char>());
+            assert(got_p == p0_pkg);
+        }
+        // Idempotent re-run
+        SharedOverlayResult ov2;
+        assert(extract_sw1_shared_romfs_overlay(Input(multi_path), keys, progs, progs[1].nca_name, out1, ov2, nullptr, err));
+        assert(ov2.files_extracted == 2 && ov2.bytes_extracted == p0_hed.size() + p0_pkg.size());
     }
 #endif
 

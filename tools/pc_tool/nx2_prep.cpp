@@ -1899,6 +1899,8 @@ int cmd_install(int argc, char** argv) {
     std::string keys_arg;
     std::string update_arg;
     std::string program_arg;
+    std::string title_override_arg;
+    std::string icon_override_arg;
     std::vector<std::string> dlc_args;
     uint64_t custom_part_size = 0;
     bool force = false;
@@ -1913,11 +1915,28 @@ int cmd_install(int argc, char** argv) {
         else if (a == "--keys" && i + 1 < argc) keys_arg = argv[++i];
         else if (a == "--update" && i + 1 < argc) update_arg = argv[++i];
         else if (a == "--program" && i + 1 < argc) program_arg = argv[++i];
+        else if (a == "--title" && i + 1 < argc) title_override_arg = argv[++i];
+        else if (a == "--icon" && i + 1 < argc) icon_override_arg = argv[++i];
         else if (a == "--dlc" && i + 1 < argc) dlc_args.push_back(argv[++i]);
         else if (a == "--part-size" && i + 1 < argc) custom_part_size = std::stoull(argv[++i]);
         else if (a == "--force") force = true;
     }
     if (sd_root.empty()) throw std::runtime_error("Missing required --sd <sd_root>");
+
+    // Sanitize optional title override (single line) and read optional custom icon bytes
+    for (char& c : title_override_arg) {
+        if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+    }
+    while (!title_override_arg.empty() && title_override_arg.front() == ' ') title_override_arg.erase(title_override_arg.begin());
+    while (!title_override_arg.empty() && title_override_arg.back() == ' ') title_override_arg.pop_back();
+
+    std::vector<uint8_t> custom_icon_bytes;
+    if (!icon_override_arg.empty()) {
+        std::ifstream icf(fs::u8path(icon_override_arg), std::ios::binary);
+        if (!icf) throw std::runtime_error("Cannot read --icon file: " + icon_override_arg);
+        custom_icon_bytes.assign(std::istreambuf_iterator<char>(icf), std::istreambuf_iterator<char>());
+        if (custom_icon_bytes.empty()) throw std::runtime_error("Empty --icon file: " + icon_override_arg);
+    }
 
     const auto fs_info = nx2prep::detect_filesystem(sd_root);
     bool is_fat32 = false;
@@ -1948,11 +1967,14 @@ int cmd_install(int argc, char** argv) {
     std::error_code ec;
     fs::create_directories(cache_dir, ec);
 
-    // Save icon into N Launcher's cache/<tid>.jpg right away when available
-    const std::string tid_hex = hex16(info.format == "nup" && chosen_mode == "direct" ? info.title_id : info.base_title_id);
-    if (!info.icon.empty() && !tid_hex.empty()) {
-        std::ofstream ic(cache_dir / (tid_hex + ".jpg"), std::ios::binary | std::ios::trunc);
-        if (ic) ic.write(reinterpret_cast<const char*>(info.icon.data()), std::streamsize(info.icon.size()));
+    // Save icon into N Launcher's cache/<tid>.jpg right away for Direct Load (LayeredFS handles per-program icons below)
+    if (chosen_mode == "direct") {
+        const std::string tid_hex = hex16(info.title_id);
+        const auto& icon_src = !custom_icon_bytes.empty() ? custom_icon_bytes : info.icon;
+        if (!icon_src.empty() && !tid_hex.empty()) {
+            std::ofstream ic(cache_dir / (tid_hex + ".jpg"), std::ios::binary | std::ios::trunc);
+            if (ic) ic.write(reinterpret_cast<const char*>(icon_src.data()), std::streamsize(icon_src.size()));
+        }
     }
 
     if (chosen_mode == "direct") {
@@ -2005,10 +2027,51 @@ int cmd_install(int argc, char** argv) {
 
     const uint64_t lfs_tid = chosen_prog ? chosen_prog->title_id : (info.base_title_id ? info.base_title_id : info.title_id);
     const std::string lfs_tid_hex = hex16(lfs_tid);
-    const std::string lfs_title = chosen_prog && !chosen_prog->title.empty() ? chosen_prog->title : info.title;
+    const std::string lfs_title = !title_override_arg.empty()
+                                      ? title_override_arg
+                                      : (chosen_prog && !chosen_prog->title.empty() ? chosen_prog->title : info.title);
     const fs::path title_dir = nlauncher_root / lfs_tid_hex;
     const fs::path game_dir = title_dir / "game";
     fs::create_directories(title_dir, ec);
+
+    auto apply_layered_overrides = [&]() {
+        if (!title_override_arg.empty()) {
+            const fs::path info_path = game_dir / "info.txt";
+            std::ifstream in_f(info_path);
+            if (in_f) {
+                std::vector<std::string> lines;
+                std::string line;
+                bool replaced = false;
+                while (std::getline(in_f, line)) {
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    if (line.rfind("title=", 0) == 0) {
+                        lines.push_back("title=" + title_override_arg);
+                        replaced = true;
+                    } else {
+                        lines.push_back(line);
+                    }
+                }
+                in_f.close();
+                if (!replaced) lines.push_back("title=" + title_override_arg);
+                std::ofstream out_f(info_path, std::ios::trunc);
+                for (const auto& l : lines) out_f << l << "\n";
+            }
+        }
+        if (!custom_icon_bytes.empty()) {
+            std::ofstream gic(game_dir / "icon.jpg", std::ios::binary | std::ios::trunc);
+            if (gic) gic.write(reinterpret_cast<const char*>(custom_icon_bytes.data()), std::streamsize(custom_icon_bytes.size()));
+            if (!lfs_tid_hex.empty()) {
+                std::ofstream cic(cache_dir / (lfs_tid_hex + ".jpg"), std::ios::binary | std::ios::trunc);
+                if (cic) cic.write(reinterpret_cast<const char*>(custom_icon_bytes.data()), std::streamsize(custom_icon_bytes.size()));
+            }
+        } else if (fs::is_regular_file(game_dir / "icon.jpg", ec) && !lfs_tid_hex.empty()) {
+            fs::copy_file(game_dir / "icon.jpg", cache_dir / (lfs_tid_hex + ".jpg"),
+                          fs::copy_options::overwrite_existing, ec);
+        } else if (!info.icon.empty() && !lfs_tid_hex.empty()) {
+            std::ofstream cic(cache_dir / (lfs_tid_hex + ".jpg"), std::ios::binary | std::ios::trunc);
+            if (cic) cic.write(reinterpret_cast<const char*>(info.icon.data()), std::streamsize(info.icon.size()));
+        }
+    };
 
     uint64_t written_bytes = 0;
     uint32_t dlcs_installed = 0;
@@ -2044,8 +2107,10 @@ int cmd_install(int argc, char** argv) {
 
         if (chosen_prog) {
             nx2link::set_host_target_program_nca(
-                chosen_prog->nca_name, chosen_prog->title_id, chosen_prog->title,
-                chosen_prog->publisher, chosen_prog->version, chosen_prog->icon);
+                chosen_prog->nca_name, chosen_prog->title_id,
+                !title_override_arg.empty() ? title_override_arg : chosen_prog->title,
+                chosen_prog->publisher, chosen_prog->version,
+                !custom_icon_bytes.empty() ? custom_icon_bytes : chosen_prog->icon);
         } else {
             nx2link::clear_host_target_program_nca();
         }
@@ -2068,10 +2133,29 @@ int cmd_install(int argc, char** argv) {
         if (!ok) throw std::runtime_error(eerr.empty() ? "Switch 1 extraction failed" : eerr);
         written_bytes = prog_total;
 
-        // Copy icon into cache/<tid>.jpg if extracted
-        if (fs::is_regular_file(game_dir / "icon.jpg", ec)) {
-            fs::copy_file(game_dir / "icon.jpg", cache_dir / (lfs_tid_hex + ".jpg"),
-                          fs::copy_options::overwrite_existing, ec);
+        // Multi-program collections: if this sub-program's
+        // main.npdm grants ContentOwner access to sibling Program 0 (or another sibling program) and
+        // exefs/main references rom0:/... assets from it, extract those shared files into game/romfs/
+        // so kaiHEN LayeredFS serves them alongside romfs.bin without duplicating unused Program 0 data.
+        if (info.sw1_programs.size() > 1 && chosen_prog) {
+            check_cancel();
+            nx2link::SharedOverlayResult ov;
+            std::string oerr;
+            const auto ov_t0 = std::chrono::steady_clock::now();
+            const bool ov_ok = nx2link::extract_sw1_shared_romfs_overlay(
+                base_in, keys, info.sw1_programs, chosen_prog->nca_name, game_dir, ov,
+                [&](const std::string& step, double frac) {
+                    check_cancel();
+                    const uint64_t done_est = uint64_t(std::clamp(frac, 0.0, 1.0) * double(1000));
+                    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - ov_t0).count();
+                    const double mbps = (secs > 0.05 && ov.bytes_extracted > 0)
+                                            ? (double(ov.bytes_extracted) / double(1u << 20)) / secs
+                                            : 0.0;
+                    emit_progress(step, done_est, 1000, mbps);
+                },
+                oerr);
+            if (!ov_ok) throw std::runtime_error(oerr.empty() ? "Shared Program 0 overlay extraction failed" : oerr);
+            written_bytes += ov.bytes_extracted;
         }
 
         // Extract any attached DLCs into <title_dir>/aoc/<index>/
@@ -2094,6 +2178,8 @@ int cmd_install(int argc, char** argv) {
             ++dlcs_installed;
         }
     }
+
+    apply_layered_overrides();
 
     std::cout << "{\"type\":\"done\",\"mode\":\"layeredfs\""
               << ",\"title_id\":\"" << lfs_tid_hex << "\""

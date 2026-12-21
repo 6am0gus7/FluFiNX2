@@ -16,6 +16,7 @@ import re
 import shutil
 import struct
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -149,6 +150,31 @@ class _SdFs:
                 return f.read(max_bytes) if max_bytes > 0 else f.read()
         except OSError:
             return None
+
+    def write_bytes(self, rel: str, data: bytes) -> None:
+        rel_clean = rel.replace("\\", "/").strip("/")
+        if self.is_mtp:
+            with tempfile.NamedTemporaryFile(prefix="nlauncher_meta_", delete=False) as tf:
+                tf.write(data)
+                tmp_path = pathlib.Path(tf.name)
+            try:
+                mtp_backend.upload_single_file_to_mtp(
+                    tmp_path,
+                    self.target,
+                    rel_clean,
+                    lambda *_a: None,
+                    lambda: False,
+                    [None],
+                )
+            finally:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return
+        p = self._local(rel_clean)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
 
     def remove(self, rel: str) -> None:
         if self.is_mtp:
@@ -433,17 +459,29 @@ def scan_installed_games(
                     if rb_ok2 and rb_dir2:
                         split_parts = len([c for c in fs.list_dir(f"kaihen/contents/{active_donor}/romfs.bin") if c.isdigit()])
             else:
-                # Fast MTP size estimate from romfs.bin (+ active donor romfs.bin)
+                # Fast MTP size estimate from romfs.bin (+ optional loose romfs/ overlay + active donor)
                 if "game" in children:
                     rsz, rparts = fs.split_or_file_size(f"{tid_rel}/game/romfs.bin")
                     game_size += rsz
                     if rparts > 1:
                         split_parts = rparts
+                    ov_ok, ov_dir, _ = fs.stat(f"{tid_rel}/game/romfs")
+                    if ov_ok and ov_dir:
+                        for entry in fs.list_dir(f"{tid_rel}/game/romfs")[:32]:
+                            eok, edir, esz = fs.stat(f"{tid_rel}/game/romfs/{entry}")
+                            if eok and not edir:
+                                game_size += esz
                 if is_active:
                     rsz, rparts = fs.split_or_file_size(f"kaihen/contents/{active_donor}/romfs.bin")
                     game_size += rsz
                     if rparts > 1:
                         split_parts = max(split_parts, rparts)
+                    ov_ok, ov_dir, _ = fs.stat(f"kaihen/contents/{active_donor}/romfs")
+                    if ov_ok and ov_dir:
+                        for entry in fs.list_dir(f"kaihen/contents/{active_donor}/romfs")[:32]:
+                            eok, edir, esz = fs.stat(f"kaihen/contents/{active_donor}/romfs/{entry}")
+                            if eok and not edir:
+                                game_size += esz
 
             del_paths: list[str] = []
             blocked = ""
@@ -684,3 +722,53 @@ def uninstall_game(
             removed.append(game.tid_dir_rel)
 
     return removed
+
+
+def update_installed_game_metadata(
+    target: str,
+    game: InstalledGame,
+    cache_dir: pathlib.Path,
+    new_title: str | None = None,
+    new_icon_bytes: bytes | None = None,
+) -> InstalledGame:
+    """Updates an installed game's title (LayeredFS info.txt) and/or cover icon on SD or MTP.
+
+    Never touches save directories. Returns the updated InstalledGame instance.
+    """
+    fs = _SdFs(target)
+    tid = (game.title_id or "").strip().lower()
+
+    if new_title is not None and game.mode == "layeredfs" and tid:
+        clean_title = " ".join(new_title.replace("\r", " ").replace("\n", " ").split()).strip()
+        if not clean_title:
+            raise ValueError("Title cannot be empty")
+        info_rel = f"switch/n-launcher/{tid}/game/info.txt"
+        raw = fs.read_bytes(info_rel)
+        if raw is None:
+            raise RuntimeError(f"Could not read /{info_rel}")
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        out_lines: list[str] = []
+        replaced = False
+        for line in lines:
+            if line.startswith("title="):
+                out_lines.append(f"title={clean_title}")
+                replaced = True
+            else:
+                out_lines.append(line)
+        if not replaced:
+            out_lines.append(f"title={clean_title}")
+        fs.write_bytes(info_rel, ("\n".join(out_lines) + "\n").encode("utf-8"))
+        game.title = clean_title
+
+    if new_icon_bytes:
+        if not tid:
+            raise RuntimeError("Cannot update cover art: game has no Title ID")
+        fs.write_bytes(f"switch/n-launcher/cache/{tid}.jpg", new_icon_bytes)
+        if game.mode == "layeredfs":
+            fs.write_bytes(f"switch/n-launcher/{tid}/game/icon.jpg", new_icon_bytes)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cached = cache_dir / f"{tid}.jpg"
+        cached.write_bytes(new_icon_bytes)
+        game.icon_path = cached
+
+    return game
