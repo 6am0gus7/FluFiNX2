@@ -14,6 +14,7 @@ extern "C" { struct CpuWindow; CpuWindow* cpuwinGet(NWindow*); Result cpuwinWait
 #include "nx2link/cache.hpp"
 #include "nx2link/crypto.hpp"
 #include "nx2link/sw1_container.hpp"
+#include "nx2link/sw1_compat.hpp"
 #include "lfs/lfs_run.h"
 #include "lfs/standin_nso.h"
 #include "mtp/mtp.h"
@@ -32,6 +33,7 @@ extern "C" { struct CpuWindow; CpuWindow* cpuwinGet(NWindow*); Result cpuwinWait
 #include <cstdlib>
 #include <map>
 extern "C" const unsigned char nl_runtime_begin[],nl_runtime_end[];
+extern "C" const unsigned char nl_runtime_sw1_begin[],nl_runtime_sw1_end[];
 namespace {
 void remove_tree_horizon(const std::filesystem::path& p){
     namespace fs=std::filesystem;
@@ -84,28 +86,32 @@ bool copy_tree_horizon(const std::filesystem::path& src,const std::filesystem::p
     }
     return true;
 }
-void install_runtime(){
-    nlauncher::launch_trace("runtime.install.begin");
+void install_embedded_nro(const char* name,const unsigned char* begin,const unsigned char* end){
+    nlauncher::launch_trace("runtime.install.begin",name);
     namespace fs=std::filesystem;
     fs::create_directories("sdmc:/switch/n-launcher/.runtime");
     nlauncher::launch_trace("runtime.directory.ready");
-    const fs::path final="sdmc:/switch/n-launcher/.runtime/n-launcher-game.nro",temp="sdmc:/switch/n-launcher/.runtime/n-launcher-game.nro.tmp",old="sdmc:/switch/n-launcher/.runtime/n-launcher-game.nro.previous";
-    auto size=static_cast<size_t>(reinterpret_cast<uintptr_t>(nl_runtime_end)-reinterpret_cast<uintptr_t>(nl_runtime_begin));
+    const std::string base=std::string("sdmc:/switch/n-launcher/.runtime/")+name;
+    const fs::path final=base,temp=base+".tmp",old=base+".previous";
+    auto size=static_cast<size_t>(reinterpret_cast<uintptr_t>(end)-reinterpret_cast<uintptr_t>(begin));
     nlauncher::launch_trace("runtime.embedded.ready",std::to_string(size));
-    {std::error_code ec;if(fs::file_size(final,ec)==size&&!ec){std::ifstream in(final,std::ios::binary);std::vector<uint8_t> existing(size);in.read(reinterpret_cast<char*>(existing.data()),std::streamsize(size));if(in&&nx2link::digest256(existing.data(),existing.size())==nx2link::digest256(nl_runtime_begin,size))return;}}
-    {std::ofstream out(temp,std::ios::binary|std::ios::trunc);out.write(reinterpret_cast<const char*>(nl_runtime_begin),std::streamsize(size));out.close();if(!out)throw std::runtime_error(nx2link::tr("Não foi possível gravar o carregador no SD","Could not write the loader to the SD card","No se pudo escribir el cargador en la SD"));}
+    {std::error_code ec;if(fs::file_size(final,ec)==size&&!ec){std::ifstream in(final,std::ios::binary);std::vector<uint8_t> existing(size);in.read(reinterpret_cast<char*>(existing.data()),std::streamsize(size));if(in&&nx2link::digest256(existing.data(),existing.size())==nx2link::digest256(begin,size))return;}}
+    {std::ofstream out(temp,std::ios::binary|std::ios::trunc);out.write(reinterpret_cast<const char*>(begin),std::streamsize(size));out.close();if(!out)throw std::runtime_error(nx2link::tr("Não foi possível gravar o carregador no SD","Could not write the loader to the SD card","No se pudo escribir el cargador en la SD"));}
     nlauncher::launch_trace("runtime.file.written");
     bool previous=fs::exists(final);
     if(previous){fs::remove(old);fs::rename(final,old);}
     try{fs::rename(temp,final);}catch(...){if(previous)fs::rename(old,final);throw;}
     if(previous)fs::remove(old);
-    nlauncher::launch_trace("runtime.install.ready");
+    nlauncher::launch_trace("runtime.install.ready",name);
 }
+void install_runtime(){install_embedded_nro("n-launcher-game.nro",nl_runtime_begin,nl_runtime_end);}
+void install_sw1_runtime(){install_embedded_nro("n-launcher-sw1.nro",nl_runtime_sw1_begin,nl_runtime_sw1_end);}
 struct Job {
     Thread thread{};std::mutex lock;std::atomic<bool> done{},cancel{};
     nlauncher::Request request;std::string message,result;bool success{},automatic{},beta{};nx2link::UiLang lang{nx2link::UiLang::Pt};std::atomic<float> fraction{-1};
     nx2link::UpdateManifest manifest;std::filesystem::path executable;bool newer{};
     nx2link::Sw1ExtractInfo sw1_info{};std::string sw1_home,sw1_data,sw1_saves,sw1_name,sw1_aoc;
+    std::string sw1_direct_target,sw1_direct_keys,sw1_direct_compat,sw1_direct_update;
     void status(std::string s){std::lock_guard<std::mutex> guard(lock);message=std::move(s);}
     const char* tr(const char* pt,const char* en,const char* es)const{return nx2link::tr_for(lang,pt,en,es);}
 };
@@ -257,7 +263,7 @@ void work(void* arg){
     auto& job=*static_cast<Job*>(arg);
     FILE* log=nullptr;
     try{
-        const bool launching=job.request.action==nlauncher::Action::Launch;
+        const bool launching=job.request.action==nlauncher::Action::Launch||job.request.action==nlauncher::Action::LaunchSw1Direct;
         if(launching)nlauncher::launch_trace("worker.started");
         std::filesystem::create_directories("sdmc:/switch/n-launcher/logs");
         const bool updating=job.request.action==nlauncher::Action::CheckUpdate||job.request.action==nlauncher::Action::InstallUpdate;
@@ -273,6 +279,58 @@ void work(void* arg){
             const auto channel=job.beta?nx2link::UpdateChannel::Beta:nx2link::UpdateChannel::Stable;
             nx2link::install_update(job.manifest,NX2LINK_VERSION,job.executable,fetch,[&](const std::string& step,double fraction){if(job.cancel.load())throw std::runtime_error(job.tr("Atualização cancelada; aplicativo atual preservado","Update canceled; current application preserved","Actualización cancelada; se conservó la aplicación actual"));job.status(step);job.fraction.store(float(fraction));},channel);job.result=job.tr("Atualização verificada e instalada. Reabra o aplicativo.","Update verified and installed. Reopen the application.","Actualización verificada e instalada. Vuelve a abrir la aplicación.");
         }else if(job.request.action==nlauncher::Action::Probe){job.status(job.tr("Testando o carregador da sessão ativa…","Testing the active session loader…","Probando el cargador de la sesión activa…"));job.result=nx2link::run_loader_probe();}
+        else if(job.request.action==nlauncher::Action::LaunchSw1Direct){
+            if(lfs_in_place()){
+                char rmsg[384]{};
+                lfs_put_back(rmsg,sizeof rmsg);
+            }
+            if(!envHasNextLoad())throw std::runtime_error(job.tr("O modo Direct exige uma sessão homebrew com suporte a troca de aplicativo (envSetNextLoad).","Direct mode requires a homebrew session with application handoff (envSetNextLoad).","El modo Direct requiere una sesión homebrew compatible con cambio de aplicación (envSetNextLoad)."));
+            if(job.request.path.empty()){
+                if(job.request.id.empty())throw std::runtime_error(job.tr("Title ID indisponível para jogo extraído.","Title ID unavailable for extracted game.","Title ID no disponible para el juego extraído."));
+                job.sw1_direct_target="sdmc:/switch/n-launcher/"+job.request.id+"/game";
+                nx2link::Sw1ExtractInfo ex{};
+                if(!nx2link::read_extracted_sw1_info(std::filesystem::u8path(job.sw1_direct_target),ex))
+                    throw std::runtime_error(job.tr("Pasta extraída do jogo não encontrada ou incompleta.","Extracted game folder missing or incomplete.","Carpeta extraída del juego no encontrada o incompleta."));
+                if(ex.kind==4)throw std::runtime_error(job.tr("Jogos Switch 1 de 32 bits exigem LayeredFS.","32-bit Switch 1 games require LayeredFS.","Los juegos de Switch 1 de 32 bits requieren LayeredFS."));
+            }else{
+                const auto ck=nx2link::detect_container_kind(job.request.path);
+                if(ck==nx2link::ContainerKind::Nsz)
+                    throw std::runtime_error(job.tr("Switch 1 Direct não lê arquivos .nsz diretamente. Use LayeredFS ou um .nsp/.xci.","Switch 1 Direct cannot read .nsz archives in place. Use LayeredFS or an .nsp/.xci.","Switch 1 Direct no lee archivos .nsz directamente. Usa LayeredFS o un .nsp/.xci."));
+                if(ck!=nx2link::ContainerKind::Nsp&&ck!=nx2link::ContainerKind::Xci)
+                    throw std::runtime_error(job.tr("Switch 1 Direct suporta apenas .nsp, .xci ou pasta extraída.","Switch 1 Direct supports only .nsp, .xci, or extracted folders.","Switch 1 Direct solo admite .nsp, .xci o carpeta extraída."));
+                job.status(job.tr("Verificando prod.keys e arquivo do jogo…","Checking prod.keys and game archive…","Verificando prod.keys y archivo del juego…"));
+                nx2link::KeySet keys;std::string kpath,kerr;
+                if(!nx2link::load_default_prod_keys("sdmc:",keys,kpath,kerr))throw std::runtime_error(kerr);
+                job.sw1_direct_keys=kpath;
+                job.sw1_direct_target=Flow::OnCard(job.request.path);
+                nx2link::Input input{std::filesystem::u8path(job.sw1_direct_target)};
+                nx2link::Sw1Metadata meta;std::string merr;
+                if(!nx2link::read_sw1_metadata(input,keys,meta,merr))throw std::runtime_error(merr.empty()?job.tr("Não foi possível ler os metadados Switch 1","Could not read Switch 1 metadata","No se pudieron leer los metadatos de Switch 1"):merr);
+                if(meta.is_update||meta.is_dlc)throw std::runtime_error(job.tr("Selecione o jogo base, não um update ou DLC.","Select the base game, not an update or DLC.","Selecciona el juego base, no una actualización o DLC."));
+                if(!job.request.updates_off&&!job.request.update_path.empty()){
+                    const auto uck=nx2link::detect_container_kind(job.request.update_path);
+                    if(uck==nx2link::ContainerKind::Nsz)
+                        throw std::runtime_error(job.tr("Update em formato .nsz exige LayeredFS. Desative o update em Y → Opções ou use LayeredFS.",".nsz updates require LayeredFS. Disable the update in Y -> Options or use LayeredFS.","Las actualizaciones .nsz requieren LayeredFS. Desactiva la actualización en Y → Opciones o usa LayeredFS."));
+                    if(uck==nx2link::ContainerKind::Nsp||uck==nx2link::ContainerKind::Xci){
+                        nx2link::Input uin{std::filesystem::u8path(Flow::OnCard(job.request.update_path))};
+                        nx2link::Sw1Metadata um;std::string ue;
+                        if(nx2link::read_sw1_metadata(uin,keys,um,ue)&&um.is_update)job.sw1_direct_update=Flow::OnCard(job.request.update_path);
+                    }
+                }
+            }
+            if(job.cancel.load())throw std::runtime_error(job.tr("Operação cancelada.","Operation canceled.","Operación cancelada."));
+            job.status(job.tr("Verificando módulos de compatibilidade Switch 1 (compat0..2)…","Checking Switch 1 compatibility modules (compat0..2)…","Verificando módulos de compatibilidad Switch 1 (compat0..2)…"));
+            std::string cerr;
+            if(!nx2link::ensure_compat_modules("sdmc:",job.sw1_direct_compat,
+                [&](const std::string& step,double frac){
+                    if(job.cancel.load())throw std::runtime_error(job.tr("Operação cancelada.","Operation canceled.","Operación cancelada."));
+                    job.status(step);job.fraction.store(float(frac));
+                },cerr,job.lang==nx2link::UiLang::En))throw std::runtime_error(cerr);
+            if(job.cancel.load())throw std::runtime_error(job.tr("Operação cancelada.","Operation canceled.","Operación cancelada."));
+            job.status(job.tr("Preparando carregador Switch 1 Direct…","Preparing Switch 1 Direct loader…","Preparando cargador Switch 1 Direct…"));
+            install_sw1_runtime();
+            job.result=job.tr("Pronto para iniciar em Switch 1 Direct.","Ready to launch in Switch 1 Direct.","Listo para iniciar en Switch 1 Direct.");
+        }
         else if(job.request.action==nlauncher::Action::LaunchSw1||
                 (job.request.action==nlauncher::Action::Prepare&&(job.request.path.empty()||
                  nx2link::detect_container_kind(job.request.path)!=nx2link::ContainerKind::Nup||
@@ -390,9 +448,9 @@ void work(void* arg){
             }else{auto info=nx2link::inspect(input);job.result=std::string(job.tr("Índice SHA-256 válido.\n","Valid SHA-256 index.\n","Índice SHA-256 válido.\n"))+std::to_string(input.parts().size())+job.tr(" partes · "," parts · "," partes · ")+std::to_string(info.packages.size())+job.tr(" pacotes · "," packages · "," paquetes · ")+std::to_string(info.files)+job.tr(" arquivos.\nO conteúdo de cada arquivo ainda não foi verificado."," files.\nIndividual file contents have not been verified yet."," archivos.\nEl contenido de cada archivo aún no se ha verificado.");}
         }
         job.success=true;
-    }catch(const std::exception& e){job.result=e.what();if(job.request.action==nlauncher::Action::Launch)nlauncher::launch_trace("worker.error",job.result);}
+    }catch(const std::exception& e){job.result=e.what();if(job.request.action==nlauncher::Action::Launch||job.request.action==nlauncher::Action::LaunchSw1Direct)nlauncher::launch_trace("worker.error",job.result);}
     if(log){std::fprintf(log,"%s\n",job.result.c_str());std::fclose(log);}
-    if(job.request.action==nlauncher::Action::Launch)nlauncher::launch_trace("worker.finished",job.success?"success":"failed");
+    if(job.request.action==nlauncher::Action::Launch||job.request.action==nlauncher::Action::LaunchSw1Direct)nlauncher::launch_trace("worker.finished",job.success?"success":"failed");
     job.done.store(true);
 }
 bool present(Framebuffer& fb,SwitchFrontend::Ui::Canvas& c){
@@ -463,7 +521,31 @@ int main(int argc,char** argv){
             if(k.b)job->cancel.store(true);
             if(job->done.load()){
                 threadWaitForExit(&job->thread);threadClose(&job->thread);
-                if(job->success&&job->cancel.load()&&job->request.action==Action::Launch){job->success=false;job->result=menu.tr("Preparação cancelada antes de iniciar o jogo. Cache verificado preservado.","Preparation canceled before launching the game. Verified cache preserved.","Preparación cancelada antes de iniciar el juego. Se conservó la caché verificada.");}
+                if(job->success&&job->cancel.load()&&(job->request.action==Action::Launch||job->request.action==Action::LaunchSw1Direct)){job->success=false;job->result=menu.tr("Preparação cancelada antes de iniciar o jogo. Cache verificado preservado.","Preparation canceled before launching the game. Verified cache preserved.","Preparación cancelada antes de iniciar el juego. Se conservó la caché verificada.");}
+                if(job->success&&job->request.action==Action::LaunchSw1Direct){
+                    const std::string loader="sdmc:/switch/n-launcher/.runtime/n-launcher-sw1.nro";
+                    nx2link::Sw1DirectArgs dargs{};
+                    dargs.loader=loader;
+                    dargs.game_path=job->sw1_direct_target;
+                    dargs.menu=menu_path;
+                    dargs.keys_path=job->sw1_direct_keys;
+                    dargs.update_path=job->sw1_direct_update;
+                    dargs.compat_dir=job->sw1_direct_compat;
+                    dargs.game_lang=menu.game_language_code();
+                    std::string per_game_mode;
+                    if(!job->request.id.empty()){
+                        per_game_mode=Flow::ReadSettings(std::string(Flow::kHome)+"/"+job->request.id+"/game.cfg")["mode"];
+                    }
+                    dargs.console_mode=nx2link::resolve_sw1_console_mode(per_game_mode,menu.sw1_console_mode_code());
+                    dargs.updates_off=job->request.updates_off;
+                    dargs.dlc_off=job->request.dlc_off;
+                    const std::string args=nx2link::format_sw1_direct_arguments(dargs);
+                    launch_trace("handoff.sw1.begin",loader);
+                    const auto next_rc=envSetNextLoad(loader.c_str(),args.c_str());
+                    launch_trace("handoff.sw1.result",std::to_string(next_rc));
+                    if(R_SUCCEEDED(next_rc))leave=true;
+                    else{job->success=false;job->result=menu.tr("O hbmenu não aceitou iniciar o carregador Switch 1 Direct. Consulte os registros.","hbmenu refused to start the Switch 1 Direct loader. Check the logs.","hbmenu rechazó iniciar el cargador Switch 1 Direct. Consulta los registros.");}
+                }
                 if(job->success&&job->request.action==Action::Launch){
                     const auto loader=Flow::OnCard(Flow::kGameNro);
                     const std::string args=nx2link::launch_arguments(loader,Flow::OnCard(job->request.path),menu_path,job->request.memory.loader_mb,menu.game_language_code());
@@ -716,9 +798,9 @@ int main(int argc,char** argv){
             std::ifstream in("sdmc:/switch/n-launcher/logs/menu-operation.log",std::ios::binary);std::string tail;
             if(in){in.seekg(0,std::ios::end);std::streamoff bytes=in.tellg();in.seekg(bytes>8192?bytes-8192:0);tail.assign(std::istreambuf_iterator<char>(in),{});}
             menu.report(menu.tr("Última operação","Last operation","Última operación"),tail.empty()?menu.tr("Nenhum registro disponível ainda.","No logs available yet.","Aún no hay registros disponibles."):tail);
-        }else if(req.action==Action::Launch&&(!envHasNextLoad()||smGetServiceOverride(smEncodeName("ldr:ro"))==INVALID_HANDLE)){
+        }else if((req.action==Action::Launch||req.action==Action::LaunchSw1Direct)&&(!envHasNextLoad()||smGetServiceOverride(smEncodeName("ldr:ro"))==INVALID_HANDLE)){
             menu.report(menu.tr("Sessão necessária","Session required","Sesión requerida"),menu.tr("Abra pelo hbmenu com kaiHEN ativo. Esta homebrew utiliza a sessão existente; ela não instala ou reativa o kaiHEN.","Launch through hbmenu with kaiHEN active. This homebrew uses the existing session; it does not install or reactivate kaiHEN.","Abre desde hbmenu con kaiHEN activo. Esta aplicación usa la sesión existente; no instala ni reactiva kaiHEN."));
-        }else if(req.action==Action::Launch&&!begin_launch_trace(Flow::OnCard(req.path))){
+        }else if((req.action==Action::Launch||req.action==Action::LaunchSw1Direct)&&!begin_launch_trace(req.path.empty()?("sdmc:/switch/n-launcher/"+req.id+"/game"):Flow::OnCard(req.path))){
             menu.report(menu.tr("Não foi possível iniciar","Could not start","No se pudo iniciar"),menu.tr("Não foi possível preservar o registro de abertura no SD. Confira o espaço livre e os arquivos de logs.","Could not write the launch trace to the SD card. Check free space and log files.","No se pudo guardar el registro de inicio en la SD. Comprueba el espacio libre y los archivos de registro."));
         }else if(req.action!=Action::None){
             stop_mtp_sync();

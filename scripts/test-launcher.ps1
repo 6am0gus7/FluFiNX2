@@ -35,5 +35,14 @@ try {
     $taskTemp=Join-Path $env:TEMP ('n-launcher-app-core-'+[guid]::NewGuid().ToString('N'))
     & build/host/app-core-test.exe $taskTemp
     if($LASTEXITCODE -ne 0){throw 'App core tests failed'}
+    python tools/prepare_flow_sw1.py
+    if($LASTEXITCODE -ne 0){throw 'Switch 1 runtime preparation failed'}
+    & $cc -O2 -Wall -Wextra -Werror -DNL_COMPAT_NO_ZSTD_COMPRESS -Ithird_party/zstd -Ibuild/flow-sw1/menu/source -c build/flow-sw1/menu/source/compat_core.c -o build/host/compat_core.o
+    if($LASTEXITCODE -ne 0){throw 'compat_core build failed'}
+    & $Compiler -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wall -Wextra -Werror -Iinclude -Ithird_party/zstd -Ibuild/flow-sw1/menu/source src/sw1_compat.cpp tests/test_sw1_compat.cpp build/host/compat_core.o build/host/zstd.o -o build/host/sw1-compat-test.exe
+    if($LASTEXITCODE -ne 0){throw 'SW1 compat test build failed'}
+    $compatTemp=Join-Path $env:TEMP ('n-launcher-sw1-compat-'+[guid]::NewGuid().ToString('N'))
+    & build/host/sw1-compat-test.exe $compatTemp
+    if($LASTEXITCODE -ne 0){throw 'SW1 compat tests failed'}
 
 } finally {$env:PATH=$oldPath;Pop-Location}

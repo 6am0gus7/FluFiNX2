@@ -8,7 +8,7 @@
 
 namespace nlauncher {
 struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},zl{},zr{},up{},down{},left{},right{};};
-enum class Action {None, Launch, LaunchSw1, ListDonors, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, StartMtp, StopMtp, Exit};
+enum class Action {None, Launch, LaunchSw1, LaunchSw1Direct, ListDonors, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, StartMtp, StopMtp, Exit};
 struct DonorEntry {std::uint64_t id{};std::string name;};
 struct ModEntry {std::string name;bool enabled{};};
 struct MtpView {
@@ -30,7 +30,7 @@ struct MtpView {
     std::uint64_t sd_total{};
     std::vector<std::string> logs;
 };
-struct Request {Action action{};std::string path;std::string id;std::string title;nx2link::MemoryProfile memory{};std::string update_path{};std::vector<std::string> dlc_paths{};bool dlc_off{};};
+struct Request {Action action{};std::string path;std::string id;std::string title;nx2link::MemoryProfile memory{};std::string update_path{};std::vector<std::string> dlc_paths{};bool dlc_off{};bool updates_off{};};
 class Menu {
 public:
     void start();
@@ -54,6 +54,7 @@ public:
     bool allow_exploit_manual()const{return allow_exploit_donors;}
     bool auto_mtp_enabled()const{return auto_mtp;}
     std::string game_language_code()const;
+    std::string sw1_console_mode_code()const;
     const char* tr(const char* pt,const char* en,const char* es)const{return nx2link::tr_for(lang,pt,en,es);}
     bool begin_startup_check(Action requested,bool operation_active);
     bool in_library()const{return screen==Screen::Library;}
@@ -78,7 +79,7 @@ private:
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
     enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings,Mtp} screen{Screen::Library};
-    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},mods_cursor{},upd_cursor{},delete_cursor{},library_filter{},game_lang{};
+    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},mods_cursor{},upd_cursor{},delete_cursor{},library_filter{},game_lang{},sw1_console_mode{},opt_sw1_console_mode{};
     std::string upd_picker{"/"};
     std::vector<std::string> upd_entries;
     std::vector<DonorEntry> donors;
@@ -88,7 +89,7 @@ private:
     std::string donor_reqs;
     std::uint64_t selected_donor{};
     nx2link::MemoryProfile memory{};std::string update_version;uint64_t update_size{};
-    bool working{},cancel{},automatic_updates{true},startup_check_pending{true},beta_updates{},opt_sd_saves{true},opt_standin{true},opt_debug_log{},allow_exploit_donors{},auto_mtp{true},update_check_failed{};unsigned opt_gpu_mb{};float progress{-1};
+    bool working{},cancel{},automatic_updates{true},startup_check_pending{true},beta_updates{},opt_sd_saves{true},opt_standin{true},opt_debug_log{},opt_sw1_direct{},allow_exploit_donors{},auto_mtp{true},update_check_failed{};unsigned opt_gpu_mb{};float progress{-1};
     nx2link::UiLang lang{nx2link::UiLang::Pt};
     std::size_t message_scroll{};unsigned frames{};
 };

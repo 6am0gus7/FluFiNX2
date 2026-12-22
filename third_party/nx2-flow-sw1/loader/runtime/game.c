@@ -1,0 +1,2298 @@
+// The game loader's own part: a game read from its NUP file as the program starts, where a port has the game built into it.
+//
+// A port (tools/build.py) is one game: its modules are in the program, its files are an image on the card that a computer made,
+// and what it is told of memory was worked out as it was built. The loader is one program for any game. Given a NUP file (the
+// container tools/nup.py reads; the layout is said there), it finds here, each time:
+//   - which packages make the game: the game's own and its updates, the later over the earlier, and any add-on content (kind 2);
+//   - the program: the modules of the newest package that has one, unpacked into memory for the loader service to map (whole.c);
+//   - the files: every package's, laid over one another, and then a folder of the user's own (mods), plus one virtual RomFS image
+//     per add-on content index. No image is written anywhere: its header and tables are made in memory, and reads go to the NUP file;
+//   - the game's folder on the card, named by its title id, where its saved data, its logs and its settings are.
+// The loader service maps seven images for a program besides its own. A game with more modules than that, or one that loads
+// modules of its own as it runs, has the ones that needn't be whole made into one image here (merge.c), as a port has them made
+// part of its own code on a computer; a game with more than seven that have to be whole still needs a port.
+#ifdef NX2_LOADER
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <switch.h>
+#define ZSTD_STATIC_LINKING_ONLY  // (for the decoder to write straight into the file's own memory: unpack_one)
+#include <zstd.h>  // (third_party/zstd: Zstandard's own decoder)
+
+#include "nx2.h"
+#include "patches.h"
+#include "hhboost.h"
+#include "ips.h"       // (ExeFS .ips / .ips32 binary patches applied to unpacked NSO modules by Build ID)
+#include "fs_raw.h"
+#include "remote.h"
+#include "spinlock.h"
+#include "lz4b.h"      // (streaming 64 KiB block-compressed LZ4, NUP codec 2)
+#include "nupparts.h"  // (a NUP file kept in parts, for a card that takes no file of 4 GB)
+#include "nup_toc.h"   // (the table of contents held to its own size, before anything is read through it)
+#include "nup_title.h"
+#include "keep.h"
+void nx2_log(const char *fmt, ...);
+void nx2_log_flush(void);
+s64 nx2_zbic_to_zstd(const u8 *data, u64 size, u8 *out, u64 room);  // zbic.c
+
+// ---------------------------------------------------------------- what a port is built with
+#define MODULES 16
+char nx2_game_id[17] = "unknown";
+char nx2_game_display_version[16];
+char nx2_game_language[8];  // game.cfg's "language": a console language code (it, es-419...) the game is told to use; empty: not set
+int nx2_log_behind;         // game.cfg's logwait=off: the game's threads don't wait for their lines to be on the card
+u64 nx2_game_title_id;
+char nx2_mods_code[NX2_MODS_MAX][FS_MAX_PATH];
+unsigned nx2_mods_codes;
+char nx2_game_update_label[16];
+// (What the game is told of memory, as a port is built: with no figure given and nothing kept apart, what there really is less
+// 400 MB, 8192 at most; the console's 8992 for a game whose table of heaps keeps a stretch apart; game.cfg's figure otherwise.
+// tools/build.py and main.c have the story.)
+u32 nx2_game_cfg_mb;  // game.cfg's "memory", when it is there: told as it is, past what there is too
+u32 nx2_game_mb = 8192, nx2_game_room_mb = 400, nx2_game_apart_mb, nx2_game_fixed_mb, nx2_game_auto_heaps, nx2_game_remote_mb, nx2_game_sysres_kb, nx2_game_stack_bytes;
+s64 nx2_game_save_data_size, nx2_game_save_journal_size;
+int nx2_game_startup_user_account = -1;
+Nx2Module nx2_modules[MODULES];
+Nx2Image nx2_images[MODULES];
+unsigned nx2_module_count;
+int nx2_whole;
+static char home[40] = "/nx2-flow/unknown";
+static char module_names[MODULES][12];
+// The Switch 2's code for Switch games (system title 0400000000000837: compat0 nnCompatTrampoline, compat1 nnCompatThin,
+// compat2 nnCompat), loaded after a Switch game's main as the console's loader does, when the game's folder has a file "compat"
+// and the three are in sdmc:/nx2-flow/compat/ (made on the PC from the console's own memory, nx2-fit/adhoc/compat-2026-12-12).
+// They stand in for the SDK's graphics (nv::, nvn, nn::vi), whose service, nvdrv, no one serves on a Switch 2.
+int nx2_compat;
+u8 *nx2_fps_storage;  // (game.cfg's fps=on: the counter's memory, nvnwatch.c)
+// The compat code's own block of memory: nnCompatThin's start sets the heap to 3072 MB and takes all of it as one block, over which
+// nnCompat keeps its allocator (pools of an eighth and a half of it). On the console a Switch title's process has 6869 MB: that
+// block, 512 MB more and the Switch's 3285 MB, which nnCompatThin's nn::os::QueryMemoryInfo tells the game it has. Started over a
+// Switch title this process has some 5780 MB for the kernel's heap, and the block and the game's 3285 MB don't both fit: given the
+// rest, the game sized its allocators for less than its own code takes and ended (2026-12-12). So the block is as large as the
+// memory allows, up to its own 3072 MB (all of it over a Switch 2 title), the game keeping the Switch's 3285 MB (or game.cfg's
+// "memory") and 512 MB left free; game.cfg's compat_memory (MB) says it instead. Its size is written in place of the 3072 as
+// compat1 is unpacked, before the game's heap is known to the MB: it is reckoned from the heap given back to the kernel so far and
+// the loader's room, less 512 MB for what is still to be loaded. The bytes of the block are here for svc.c and main.c.
+u64 nx2_compat_block;
+static u32 compat_block_mb, compat_game_mb;
+#define COMPAT_FREE_MB 512  // (left free beside the block and the game's heap: with 64 MB left, the kernel ended the program as
+                            // the game loaded, with no fault and no report; with 960 MB it ran; 2026-12-12)
+// Each module's api_info (the NSO header's: where in the module, how long): the strings that name its SDK, which the compat code reads.
+u64 nx2_api_info[MODULES][2];
+static char modset[64];  // (game.cfg: the folder under modsets/ to lay over the game; empty: mods/)
+static char save[80] = "save";  // (game.cfg: the slot of saved data in use: "save", or "saves/<slot>")
+const char *nx2_game_save(void) { return save; }
+
+const char *nx2_home(void) { return home; }
+const char *nx2_file(const char *name) {
+    static char ring[8][192];
+    static u32 next;
+    char *to = ring[__atomic_fetch_add(&next, 1, __ATOMIC_RELAXED) & 7];
+    u32 n = 0;
+    for (const char *c = "sdmc:"; *c; c++) to[n++] = *c;
+    for (const char *c = home; *c; c++) to[n++] = *c;
+    to[n++] = '/';
+    for (const char *c = name; *c && n < 190; c++) to[n++] = *c;
+    to[n] = 0;
+    return to;
+}
+
+static u32 r32(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
+static u64 r64(const u8 *p) { return r32(p) | (u64)r32(p + 4) << 32; }
+static void w32(u8 *p, u32 v) { p[0] = (u8)v, p[1] = (u8)(v >> 8), p[2] = (u8)(v >> 16), p[3] = (u8)(v >> 24); }
+static void w64(u8 *p, u64 v) { w32(p, (u32)v), w32(p + 4, (u32)(v >> 32)); }
+
+// ---------------------------------------------------------------- the NUP file
+static struct {
+    // (the file's parts, in their order, each open: one for a whole file. A read may begin in one and end in the next.)
+    Nx2FsPart parts[NUP_PARTS_MAX];
+    FsFileSystem *sd;
+    u32 nparts;
+    u64 size;
+    u8 *toc;
+    u64 toc_size, ndirs, nfiles, children_at, pool_size;
+    u32 npackages;
+    const u8 *packages, *dirs, *files, *pool;
+    int nsp;     // (an NSP read in place, nsp.c: its table made in memory, its reads there)
+    int remote;  // (a file of a USB drive or a PC: remote.c's number for it + 1)
+} nup;
+static u32 nup_lock;
+int nx2_nsp_named(const char *path);
+int nx2_nsp_build(const char *path, const char *keys_path, u8 **toc, u64 *toc_size, u32 *npackages, u64 *size);
+int nx2_folder_named(const char *path);
+int nx2_folder_build(const char *path, u8 **toc, u64 *toc_size, u32 *npackages, u64 *size);
+u32 nx2_nsp_read(u64 at, void *to, u64 size);
+
+// so many of the file's bytes, from a place in it: 0, or the file system's word for what went wrong
+// (called from game threads and the unpacker thread concurrently: raw CMIF + atomic spinlock, never libounce's SessionMgr/mutexLock)
+static u32 nup_read(u64 at, void *to, u64 size) {
+    if (nup.nsp) return nx2_nsp_read(at, to, size);
+    if (nup.remote) {  // (a USB drive's file or a PC's)
+        if (at > nup.size || size > nup.size - at) return 0x2EE202u;
+        return nx2_remote_read(nup.remote - 1, at, to, size);
+    }
+    return nx2_fs_read_parts(nup.parts, nup.nparts, &nup_lock, at, to, size);
+}
+static Nx2Lz4bCache lz4b_cache;
+static u32 lz4b_nup_read(void *ctx, u64 at, void *to, u64 size) {
+    (void)ctx;
+    return nup_read(at, to, size);
+}
+
+typedef struct {
+    const u8 *name;
+    u32 name_len;
+    u64 size, at, kept;
+    u8 codec;  // 0: its bytes as they are; 1: one zstd frame; 2: chunked LZ4B blocks
+} NupFile;
+static NupFile nup_file(u64 k) {
+    const u8 *f = nup.files + 0x50 * k;
+    return (NupFile){nup.pool + r32(f), r32(f + 4), r64(f + 8), r64(f + 16), r64(f + 24), f[0x40]};
+}
+static u32 nup_child(u32 first, u32 i) { return r32(nup.toc + nup.children_at + 4ull * ((u64)first + i)); }  // (as 64 bits: the sum of two 32-bit ones wraps)
+
+typedef struct {
+    u64 title, meta_at;
+    u32 root, exefs, romfs, version, meta_size;
+    u8 kind;
+} Package;
+static Package nup_package(u32 k) {
+    const u8 *p = nup.packages + 0x40 * k;
+    return (Package){r64(p), r64(p + 0x20), r32(p + 8), r32(p + 12), r32(p + 16), r32(p + 20), r32(p + 0x28), p[24]};
+}
+// Extract the display version string (up to 15 chars + NUL) from a NUP package's TLV metadata block
+// (matching menu/source/nup.cpp: facts are numbered from 0 or 1; NPDM begins with "META", prefer kDisplayVersion = first_fact + 3,
+// fall back to kNacp = first_fact + 1 at offset 0x3060).
+int nx2_nup_meta_display_version(const u8 *block, u32 block_size, char out[16]) {
+    if (!block || block_size < 8 || !out) return 0;
+    int first_fact = -1;
+    for (u32 at = 0; at + 8 <= block_size;) {
+        const u16 kind = (u16)(block[at] | (u16)block[at + 1] << 8);
+        const u32 sz = r32(block + at + 4);
+        if (sz > block_size - (at + 8)) break;
+        if (sz >= 4 && !memcmp(block + at + 8, "META", 4)) {
+            first_fact = (int)kind;
+            break;
+        }
+        at += 8 + sz;
+    }
+    if (first_fact < 0) first_fact = 0;
+    if (first_fact > 0xFFFC) return 0;
+    const u8 *dv = NULL, *nacp = NULL;
+    u32 dv_sz = 0, nacp_sz = 0;
+    for (u32 at = 0; at + 8 <= block_size;) {
+        const u16 kind = (u16)(block[at] | (u16)block[at + 1] << 8);
+        const u32 sz = r32(block + at + 4);
+        if (sz > block_size - (at + 8)) break;
+        if (kind == (u16)(first_fact + 3) && sz > 0) dv = block + at + 8, dv_sz = sz;
+        else if (kind == (u16)(first_fact + 1) && sz >= 0x3070) nacp = block + at + 8, nacp_sz = sz;
+        at += 8 + sz;
+    }
+    const u8 *src = NULL;
+    u32 max_len = 0;
+    if (dv && dv[0]) src = dv, max_len = dv_sz < 15 ? dv_sz : 15;
+    else if (nacp && nacp_sz >= 0x3070 && nacp[0x3060]) src = nacp + 0x3060, max_len = 15;
+    if (!src) return 0;
+    u32 n = 0;
+    while (n < max_len && src[n]) out[n] = (char)src[n], n++;
+    out[n] = 0;
+    return n > 0;
+}
+// a file of a folder, by name: its number, or -1
+static s64 nup_find(u32 dir, const char *name) {
+    if (dir >= nup.ndirs) return -1;
+    const u8 *d = nup.dirs + 0x18 * dir;
+    const u32 first = r32(d + 8), count = r32(d + 12), len = (u32)strlen(name);
+    for (u32 i = 0; i < count; i++) {
+        const u32 node = nup_child(first, i);
+        if (node < nup.ndirs) continue;
+        const NupFile f = nup_file(node - nup.ndirs);
+        if (f.name_len == len && !memcmp(f.name, name, len)) return (s64)(node - nup.ndirs);
+    }
+    return -1;
+}
+
+static int nup_open(const char *path) {
+    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
+    nup.sd = sd;
+    // (a game's NSP, and its update's NSP beside it when there is one: read in place, opened with the console's keys)
+    if (nx2_nsp_named(path)) {
+        if (nx2_nsp_build(path, "sdmc:/switch/prod.keys", &nup.toc, &nup.toc_size, &nup.npackages, &nup.size)) return -1;
+        nup.nsp = 1;
+        goto table;
+    }
+    // (an unpacked game: a folder with exefs/ and romfs.bin, as made for LayeredFS; its files read as they are, through nsp.c)
+    if (nx2_folder_named(path)) {
+        if (nx2_folder_build(path, &nup.toc, &nup.toc_size, &nup.npackages, &nup.size)) return -1;
+        nup.nsp = 1;
+        goto table;
+    }
+    static char inner[FS_MAX_PATH];
+    // The file may be kept in parts (nupparts.h says which names are one game's): what is named is the whole file, the first
+    // part, or a folder that holds the parts. (A folder the console itself takes for one file, as the ones it makes for a file
+    // of 4 GB on such a card, is opened as the file it is: nothing is found to be in parts then.)
+    static NupPart found[NUP_PARTS_MAX];
+    int count = nup_parts_find(path, found, NUP_PARTS_MAX);
+    if (count < 1) count = 1, snprintf(found[0].path, sizeof found[0].path, "%s", path);
+    nup.nparts = 0, nup.size = 0;
+    if (nx2_remote_named(path)) {
+        const int k = nx2_remote_start(path) ? -1 : nx2_remote_open(path, &nup.size);
+        if (k < 0) {
+            nx2_log("[game] %s can't be opened on the %s\n", path, !strncmp(path, "usb:", 4) ? "USB drive" : "PC");
+            return -1;
+        }
+        nup.remote = k + 1, count = 0;
+    }
+    for (int k = 0; k < count; k++) {
+        const char *colon = strchr(found[k].path, ':');
+        s64 size = 0;
+        const int fits = snprintf(inner, sizeof inner, "%s", colon ? colon + 1 : found[k].path) < (int)sizeof inner;
+        if (!fits || !sd || fsFsOpenFile(sd, inner, FsOpenMode_Read, &nup.parts[k].file)) {
+            nx2_log("[game] %s can't be opened\n", found[k].path);
+            return -1;
+        }
+        fsFileGetSize(&nup.parts[k].file, &size);
+        nup.parts[k].size = (u64)size, nup.size += (u64)size, nup.nparts++;
+    }
+    if (count > 1) {
+        nx2_log("[game] the NUP file is kept in %u parts, %u MB together: %s the first, %s the last\n", (u64)count, nup.size >> 20, found[0].path, found[count - 1].path);
+        for (int k = 1; k + 1 < count; k++)
+            if (nup.parts[k].size != nup.parts[0].size)
+                nx2_log("[game]   part %u is %u bytes where the first is %u: parts of one cut are all of a size but the last\n", (u64)k + 1, nup.parts[k].size,
+                        nup.parts[0].size);
+    }
+    u8 head[0x80];
+    if (nup_read(0, head, sizeof head) || memcmp(head, "NUP\x01", 4)) {
+        nx2_log("[game] %s isn't a NUP container\n", path);
+        return -1;
+    }
+    const u64 toc_at = r64(head + 8);
+    nup.toc_size = r64(head + 16), nup.npackages = r32(head + 0x48);
+    // (a part missing, or a copy cut short: said here, where it is known, and not as a file that can't be read later. The two
+    //  numbers are held apart: added as they are, a table said to be at 2^64 - 1 ends at 0 and seems to be inside the file.)
+    if (toc_at > nup.size || nup.toc_size > nup.size - toc_at) {
+        // (said as it is, the way the test above takes it: the two added as they are wrap, and what is printed would be less than the file)
+        const u64 end = toc_at > nup.size || nup.toc_size > UINT64_MAX - toc_at ? UINT64_MAX : toc_at + nup.toc_size;
+        nx2_log("[game] %s is not all there: its table of contents ends at %u MB and the file%s is %u MB. %s\n", path, end >> 20,
+                nup.nparts > 1 ? ", all its parts together," : "", nup.size >> 20,
+                nup.nparts > 1 ? "A part is missing or wasn't copied whole" : "It wasn't copied whole, or it is the first part of a file kept in parts and the others aren't beside it");
+        return -1;
+    }
+    if (nup.toc_size < 0x30 || nup.toc_size > (512u << 20) || !(nup.toc = nx2_big_alloc(nup.toc_size, 1)) || nup_read(toc_at, nup.toc, nup.toc_size) ||
+        memcmp(nup.toc, "TOC\x01", 4)) {
+        nx2_log("[game] its table of contents (%u KB) can't be read\n", nup.toc_size >> 10);
+        return -1;
+    }
+table:;
+    const u32 n = r32(nup.toc + 4);
+    // (Each table in turn, held inside the table of contents, and then every entry of them: nup_toc.h. The sums alone let a table
+    //  that says more than there is through: 0x18 * 2^61 is 0 again, and a place past the end is read.)
+    Nx2NupLayout lay;
+    const int held = !nx2_nup_layout(nup.toc, nup.toc_size, n, &lay);
+    if (!held || n != nup.npackages) {
+        nx2_log("[game] its table of contents doesn't hold together (%u packages, %u folders, %u files)\n", (u64)n, lay.ndirs, lay.nfiles);
+        return -1;
+    }
+    nup.ndirs = lay.ndirs, nup.nfiles = lay.nfiles, nup.pool_size = lay.pool_size, nup.children_at = lay.children_at;
+    nup.packages = nup.toc + 0x30, nup.dirs = nup.toc + lay.dirs_at, nup.files = nup.toc + lay.files_at, nup.pool = nup.toc + lay.pool_at;
+    if (nx2_nup_entries_ok(nup.toc, nup.toc_size, &lay)) {
+        nx2_log("[game] its table of contents has an entry outside it (%u folders, %u files)\n", nup.ndirs, nup.nfiles);
+        return -1;
+    }
+    // (the table may be at the file's start, and a part missing from its end: a file whose kept bytes lie past the end says so.
+    //  The sum is taken apart: at and kept are two 64-bit numbers of the file's own, and added as they are they wrap and seem to
+    //  lie inside it. A file with nothing kept is not read at all, wherever it is said to be: as the menu's own check has it.)
+    for (u64 k = 0; k < nup.nfiles; k++) {
+        const NupFile f = nup_file(k);
+        if (!f.kept) continue;
+        if (f.at > nup.size || f.kept > nup.size - f.at) {
+            const u64 reach = f.at > nup.size || f.kept > UINT64_MAX - f.at ? UINT64_MAX : f.at + f.kept;
+            nx2_log("[game] %s is not all there: one of its files reaches %u MB into it and the file%s is %u MB. %s\n", path, reach >> 20,
+                    nup.nparts > 1 ? ", all its parts together," : "", nup.size >> 20,
+                    nup.nparts > 1 ? "A part is missing or wasn't copied whole" : "It wasn't copied whole, or it is the first part of a file kept in parts and the others aren't beside it");
+            return -1;
+        }
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------- the program: an NSO's three parts, unpacked
+// LZ4, one block (an NSO's parts are single blocks): 0 if what came out is as long as it was said to be
+static int lz4_block(const u8 *src, u64 n, u8 *out, u64 out_size) {
+    return nx2_lz4_decompress_safe(src, (size_t)n, out, (size_t)out_size);
+}
+
+// ---------------------------------------------------------------- the loader's own large pieces of memory
+// A game's modules and its files unpacked as they are read are tens of MB each, and the allocator of the library this is built
+// with (mimalloc; libounce's heap.h) serves pieces of that size badly: of a heap of 512 MB with 481 free, 360 MB could be had in
+// pieces of 8 MB, and with a game's 174 MB of modules in it a file of 65 MB had no place though 279 MB were free; the game
+// ended there (measured on the console, 2026-11-25). So the top of the program's own memory, as much as the "room" is, is kept
+// from that allocator (main.c) and given out here: whole pages, the pieces that stay (modules) from the bottom, the ones that
+// come and go from the top, and neighbours joined again when they are given back.
+u8 *nx2_big_at;
+u64 nx2_big_size;
+#define PIECES 512
+static struct {
+    u64 at, size;
+    u32 used;
+} pieces[PIECES];
+static u32 npieces, pieces_lock;
+void *nx2_big_alloc(u64 size, int low) {
+    // (A size within a page of 2^64 wraps to 0 here, and then a page is given for it: a file that says it is that large would be
+    //  read into that page. No such size is had.)
+    if (size > UINT64_MAX - 0xFFF) return NULL;
+    size = (size + 0xFFF) & ~0xFFFull;
+    if (!size) size = 0x1000;
+    if (!nx2_big_size) return aligned_alloc(0x1000, size);  // (nothing was kept for it: the allocator's own, as before)
+    nx2_spin_lock(&pieces_lock);
+    if (!npieces) pieces[0].at = (u64)nx2_big_at, pieces[0].size = nx2_big_size, pieces[0].used = 0, npieces = 1;
+    int found = -1;
+    for (u32 k = 0; k < npieces; k++)
+        if (!pieces[k].used && pieces[k].size >= size && (found < 0 || !low)) found = (int)k;  // (kept in order: the first, or the last)
+    u64 at = 0;
+    if (found >= 0) {
+        const u64 left = pieces[found].size - size;
+        if (left && npieces < PIECES) {
+            // the piece split in two: what is asked for at its bottom (low) or at its top
+            for (u32 k = npieces; k > (u32)found + 1; k--) pieces[k] = pieces[k - 1];
+            npieces++;
+            const u64 start = pieces[found].at;
+            const int taken = low ? found : found + 1, rest = low ? found + 1 : found;
+            pieces[taken].at = low ? start : start + left, pieces[taken].size = size, pieces[taken].used = 1;
+            pieces[rest].at = low ? start + size : start, pieces[rest].size = left, pieces[rest].used = 0;
+            at = pieces[taken].at;
+        } else {
+            pieces[found].used = 1, at = pieces[found].at;
+        }
+    }
+    __atomic_store_n(&pieces_lock, 0, __ATOMIC_RELEASE);
+    return (void *)at;
+}
+void nx2_big_free(void *p) {
+    if (!p) return;
+    if (!nx2_big_size || (u64)p < (u64)nx2_big_at || (u64)p >= (u64)nx2_big_at + nx2_big_size) {
+        free(p);
+        return;
+    }
+    nx2_spin_lock(&pieces_lock);
+    for (u32 k = 0; k < npieces; k++) {
+        if (pieces[k].at != (u64)p || !pieces[k].used) continue;
+        pieces[k].used = 0;
+        if (k + 1 < npieces && !pieces[k + 1].used) {
+            pieces[k].size += pieces[k + 1].size;
+            for (u32 j = k + 1; j + 1 < npieces; j++) pieces[j] = pieces[j + 1];
+            npieces--;
+        }
+        if (k && !pieces[k - 1].used) {
+            pieces[k - 1].size += pieces[k].size;
+            for (u32 j = k; j + 1 < npieces; j++) pieces[j] = pieces[j + 1];
+            npieces--;
+        }
+        break;
+    }
+    __atomic_store_n(&pieces_lock, 0, __ATOMIC_RELEASE);
+}
+// a table that grows: a larger piece, with what it had copied over (null: none to be had, and the old one is as it was)
+static void *big_grown(void *old, u64 had, u64 want, int low) {
+    void *p = nx2_big_alloc(want, low);
+    if (!p) return NULL;
+    if (old) memcpy(p, old, had < want ? had : want), nx2_big_free(old);
+    return p;
+}
+// Where the stretch may end, once the game's modules and tables are in it: after the last piece in use, and after that the room
+// the files unpacked as they are read need (cache: none for a game whose files are all kept as they are). 0: no less than now.
+// What is past that is the game's to have: main.c makes the program's heap that much smaller, and says so here (trimmed).
+// (A game that maps memory as it runs and uses all there is had 190 MB less from the loader than from its port, of which the
+// loader used none: it stopped for a moment every twenty or thirty seconds, which its port did not; 2026-11-26.)
+static u64 big_end_wanted(u64 cache) {
+    u64 end = 0;
+    nx2_spin_lock(&pieces_lock);
+    if (npieces && nx2_big_size && !pieces[npieces - 1].used) {
+        const u64 want = pieces[npieces - 1].at + ((cache + 0xFFF) & ~0xFFFull);
+        if (want < pieces[npieces - 1].at + pieces[npieces - 1].size) end = want;
+    }
+    __atomic_store_n(&pieces_lock, 0, __ATOMIC_RELEASE);
+    return end;
+}
+void nx2_game_room_trimmed(u64 end) {
+    nx2_spin_lock(&pieces_lock);
+    if (npieces && !pieces[npieces - 1].used && end > pieces[npieces - 1].at && end < pieces[npieces - 1].at + pieces[npieces - 1].size) {
+        pieces[npieces - 1].size = end - pieces[npieces - 1].at;
+        nx2_big_size = end - (u64)nx2_big_at;
+    }
+    __atomic_store_n(&pieces_lock, 0, __ATOMIC_RELEASE);
+}
+// Where the stretch must grow to fit whole modules' bss when the free tail falls short (0: already fits).
+static u64 big_end_for_bss(u64 bss_need) {
+    u64 end = 0;
+    nx2_spin_lock(&pieces_lock);
+    if (nx2_big_size && bss_need) {
+        const u64 cur_end = (u64)nx2_big_at + nx2_big_size;
+        const int tail_used = npieces && pieces[npieces - 1].used;
+        if (!tail_used || npieces < PIECES) {
+            const u64 tail_at = !npieces ? (u64)nx2_big_at
+                                         : (tail_used ? pieces[npieces - 1].at + pieces[npieces - 1].size : pieces[npieces - 1].at);
+            const u64 want = tail_at + ((bss_need + 0xFFF) & ~0xFFFull);
+            if (want > cur_end) end = want;
+        }
+    }
+    __atomic_store_n(&pieces_lock, 0, __ATOMIC_RELEASE);
+    return end;
+}
+void nx2_game_room_grown(u64 end) {
+    nx2_spin_lock(&pieces_lock);
+    const u64 cur_end = (u64)nx2_big_at + nx2_big_size;
+    if (nx2_big_size && end > cur_end) {
+        const u64 add = end - cur_end;
+        if (!npieces) {
+            nx2_big_size = end - (u64)nx2_big_at;
+        } else if (!pieces[npieces - 1].used) {
+            pieces[npieces - 1].size += add;
+            nx2_big_size = end - (u64)nx2_big_at;
+        } else if (npieces < PIECES) {
+            pieces[npieces].at = cur_end;
+            pieces[npieces].size = add;
+            pieces[npieces].used = 0;
+            npieces++;
+            nx2_big_size = end - (u64)nx2_big_at;
+        }
+    }
+    __atomic_store_n(&pieces_lock, 0, __ATOMIC_RELEASE);
+}
+// what can still be had of it: all that is free, and the largest piece
+static void big_left(u64 *all, u64 *largest) {
+    *all = *largest = 0;
+    nx2_spin_lock(&pieces_lock);
+    if (!npieces && nx2_big_size) *all = *largest = nx2_big_size;
+    for (u32 k = 0; k < npieces; k++)
+        if (!pieces[k].used) {
+            *all += pieces[k].size;
+            if (pieces[k].size > *largest) *largest = pieces[k].size;
+        }
+    __atomic_store_n(&pieces_lock, 0, __ATOMIC_RELEASE);
+}
+
+typedef struct {
+    const char *module_name;
+    const char *build_id;
+} IpsLogCtx;
+
+static void ips_log_cb(const char *rel_path, Nx2IpsStatus status, const Nx2IpsResult *result, void *user) {
+    const IpsLogCtx *ctx = (const IpsLogCtx *)user;
+    if (status == NX2_IPS_OK) {
+        nx2_log("[patch] %s (%s): %s applied (%s, %u hunk(s), %u byte(s))\n", ctx->module_name, ctx->build_id, rel_path,
+                result->is_ips32 ? "IPS32" : "IPS", (u64)result->hunks, result->bytes);
+    } else {
+        nx2_log("[patch] %s (%s): %s skipped (%s)\n", ctx->module_name, ctx->build_id, rel_path, nx2_ips_status_str(status));
+    }
+}
+
+static int module_load_nso(unsigned k, const char *name, u8 *nso, u64 nso_size, const char *patches_dir);
+// One module, from its file in the NUP: its image in memory (the bss not there), and the row of each table a port has for it.
+static int module_load(unsigned k, const char *name, u64 file, const char *patches_dir) {
+    const NupFile f = nup_file(file);
+    u8 *nso = nx2_big_alloc(f.size, 0);
+    int read = -1;
+    if (nso && f.codec == 1) {  // (kept in the NUP file as one Zstandard frame)
+        u8 *packed = nx2_big_alloc(f.kept, 0);
+        if (packed && !nup_read(f.at, packed, f.kept)) read = ZSTD_decompress(nso, f.size, packed, f.kept) == f.size ? 0 : -1;
+        nx2_big_free(packed);
+    } else if (nso && f.codec == 2) {  // (chunked LZ4B blocks)
+        u8 *scratch = nx2_big_alloc(NX2_LZ4B_MAX_BLOCK, 0);
+        if (scratch) read = nx2_lz4b_read_whole(lz4b_nup_read, NULL, f.at, f.kept, nso, f.size, scratch) ? -1 : 0;
+        nx2_big_free(scratch);
+    } else if (nso && !f.codec) {
+        read = nup_read(f.at, nso, f.size) ? -1 : 0;
+    }
+    if (read || f.size < 0x100 || memcmp(nso, "NSO0", 4)) {
+        nx2_log("[game] %s: not a module's file (%u KB)\n", name, f.size >> 10);
+        nx2_big_free(nso);
+        return -1;
+    }
+    return module_load_nso(k, name, nso, f.size, patches_dir);
+}
+// One module from a file of the card: an NSO kept as one Zstandard frame (the compat modules).
+static int module_load_card(unsigned k, const char *name, const char *path, const char *patches_dir) {
+    FILE *in = fopen(path, "rb");
+    if (!in) {
+        nx2_log("[game] %s: %s isn't there\n", name, path);
+        return -1;
+    }
+    fseek(in, 0, SEEK_END);
+    const long packed_size = ftell(in);
+    fseek(in, 0, SEEK_SET);
+    u8 *packed = packed_size > 0 ? nx2_big_alloc((u64)packed_size, 0) : NULL;
+    const int got = packed && fread(packed, 1, (size_t)packed_size, in) == (size_t)packed_size;
+    fclose(in);
+    const unsigned long long size = got ? ZSTD_getFrameContentSize(packed, (size_t)packed_size) : ZSTD_CONTENTSIZE_ERROR;
+    u8 *nso = size >= 0x100 && size <= (512ull << 20) ? nx2_big_alloc(size, 0) : NULL;
+    const int read = nso && ZSTD_decompress(nso, size, packed, (size_t)packed_size) == size ? 0 : -1;
+    nx2_big_free(packed);
+    if (read || memcmp(nso, "NSO0", 4)) {
+        nx2_log("[game] %s: %s isn't a module's file kept as Zstandard (%u KB)\n", name, path, (u64)packed_size >> 10);
+        nx2_big_free(nso);
+        return -1;
+    }
+    return module_load_nso(k, name, nso, size, patches_dir);
+}
+// (the bytes of one: the NSO, read whole; freed here)
+static int module_load_nso(unsigned k, const char *name, u8 *nso, u64 nso_size, const char *patches_dir) {
+    const struct {
+        u64 size;
+    } f = {nso_size};
+    const u32 flags = r32(nso + 0x0C);
+    u64 mem[3], size[3];
+    for (int s = 0; s < 3; s++) mem[s] = r32(nso + 0x10 + s * 0x10 + 4), size[s] = r32(nso + 0x10 + s * 0x10 + 8);
+    const u64 image_size = mem[2] + size[2];
+    // (a page before it: the loader service is handed the module from there, with a header of the port's in that page; whole.c)
+    u8 *block = nx2_big_alloc(0x1000 + ((image_size + 0xFFF) & ~0xFFFull), 1), *img = block ? block + 0x1000 : NULL;
+    if (!img || mem[0] || mem[1] < size[0] || mem[2] < mem[1] + size[1]) {
+        nx2_log("[game] %s: its parts aren't where a module's are, or there is no memory for its %u KB\n", name, image_size >> 10);
+        nx2_big_free(nso);
+        return -1;
+    }
+    memset(img, 0, image_size);
+    for (int s = 0; s < 3; s++) {
+        const u64 file_off = r32(nso + 0x10 + s * 0x10), packed = r32(nso + 0x60 + s * 4);
+        const u8 *raw = nso + file_off;
+        int bad = file_off > f.size;
+        if (bad) {
+        } else if (!(flags >> s & 1)) {
+            bad = file_off + size[s] > f.size;
+            if (!bad) memcpy(img + mem[s], raw, size[s]);
+        } else if (file_off + packed > f.size) {
+            bad = 1;
+        } else if ((flags & 0x80) && packed >= 4 && !memcmp(raw, "ZBIC", 4)) {
+            // (a later system's way: the frame written again as Zstandard's, zbic.c, and unpacked by that)
+            const u64 room = packed + packed / 4 + (1u << 16);
+            u8 *frame = nx2_big_alloc(room, 0);
+            const s64 len = frame ? nx2_zbic_to_zstd(raw, packed, frame, room) : -1;
+            bad = len < 0 || ZSTD_decompress(img + mem[s], size[s], frame, (u64)len) != size[s];
+            nx2_big_free(frame);
+        } else {
+            bad = lz4_block(raw, packed, img + mem[s], size[s]);
+        }
+        if (bad) {
+            if (bad != 2) nx2_log("[game] %s: its part %d can't be unpacked: the file is damaged\n", name, (s64)s);
+            nx2_big_free(nso), nx2_big_free(block);
+            return -1;
+        }
+    }
+    u8 build_id[NX2_IPS_BUILD_ID_SIZE];
+    memcpy(build_id, nso + 0x40, sizeof build_id);
+    const u64 bss_size = r32(nso + 0x3C), dynstr_off = r32(nso + 0x90), dynstr_size = r32(nso + 0x94), dynsym_off = r32(nso + 0x98),
+              dynsym_size = r32(nso + 0x9C);
+    nx2_api_info[k][0] = r32(nso + 0x8C) && mem[1] + r32(nso + 0x88) + r32(nso + 0x8C) <= mem[1] + size[1] ? mem[1] + r32(nso + 0x88) : 0;
+    nx2_api_info[k][1] = nx2_api_info[k][0] ? r32(nso + 0x8C) : 0;
+    nx2_big_free(nso);
+    char bid_hex[65];
+    nx2_ips_format_build_id(build_id, bid_hex);
+    if (patches_dir && bid_hex[0]) {
+        nx2_patches_module(build_id);
+        const Nx2IpsSegment segs[3] = {
+            {mem[0], size[0]},
+            {mem[1], size[1]},
+            {mem[2], size[2]},
+        };
+        const IpsLogCtx ctx = {name, bid_hex};
+        nx2_ips_apply_dir(patches_dir, build_id, img, image_size, segs, 3, ips_log_cb, (void *)&ctx);
+    }
+    if (nx2_compat && !strcmp(name, "compat1")) {
+        const char *how = "game.cfg's compat_memory";
+        // (as large as the memory allows, above. Less when game.cfg says so; never more than fits, up to 3072: over a Switch title
+        // there may be less than the menu's 2048, and the game would be left short. Over 3072 it is taken as written, by hand only)
+        if (compat_block_mb <= 3072) {
+            const u32 said_mb = compat_block_mb;
+            extern u64 nx2_heap_given_now(void);
+            u64 all = 0, largest = 0;
+            big_left(&all, &largest);
+            const u64 later = 512ull << 20, given = nx2_heap_given_now();
+            const u64 est = given + (all > later ? all - later : 0), keep = (u64)(64 + COMPAT_FREE_MB + compat_game_mb) << 20;
+            u64 mb = est > keep ? (est - keep) >> 20 : 0;
+            if (mb > 3072) mb = 3072;
+            if (mb < 1024) mb = 1024;
+            const int less = said_mb && said_mb <= mb;
+            compat_block_mb = less ? said_mb : (u32)mb & ~1u;
+            if (said_mb && !less) nx2_log("[compat] game.cfg's compat_memory, %u MB, doesn't fit beside the game's memory: %u MB\n", (u64)said_mb, (u64)compat_block_mb);
+            if (!less) how = given ? "as the memory allows" : "the loader's heap unknown";
+            nx2_log("[compat] the memory reckoned for the game's heap: %u MB (%u given back, %u of the loader's room); %u MB kept for the "
+                    "game, %u free: the compat code's block %u MB\n", est >> 20, given >> 20, all >> 20, (u64)compat_game_mb,
+                    (u64)COMPAT_FREE_MB, (u64)compat_block_mb);
+        }
+        // (the three "mov wN, #0xc0000000" of its start, within a few words of each other: the size set as the heap, the block
+        // taken and the size kept; written with the block's own size only when the three are found together, as on 20.0.0)
+        u64 at[4], found = 0;
+        for (u64 o = mem[0]; o + 4 <= mem[0] + size[0] && found < 4; o += 4)
+            if ((r32(img + o) & 0xFFFFFFE0u) == 0x52B80000u) at[found++] = o;
+        nx2_compat_block = 3072ull << 20;
+        if (found == 3 && at[2] - at[0] <= 0x60 && compat_block_mb >= 256 && compat_block_mb != 3072) {
+            for (u64 j = 0; j < 3; j++) {
+                const u32 w = 0x52A00000u | ((compat_block_mb << 4 & 0xFFFFu) << 5) | (r32(img + at[j]) & 31);
+                memcpy(img + at[j], &w, 4);
+            }
+            nx2_compat_block = (u64)compat_block_mb << 20;
+        }
+        nx2_log("[compat] the compat code's own block of memory: %u MB (%s)\n", nx2_compat_block >> 20,
+                nx2_compat_block == 3072ull << 20 ? (found == 3 ? "its own" : "its own: its start isn't as known, left as it is") : how);
+    }
+    const u64 mod0 = r32(img + 4);
+    if (mod0 + 0x1C > image_size || memcmp(img + mod0, "MOD0", 4)) {
+        nx2_log("[game] %s: no module header where its code says (%x)\n", name, mod0);
+        nx2_big_free(block);
+        return -1;
+    }
+    // (bss_end follows the module's data, so its offset from MOD0 is read unsigned: read signed, one of 2 GB or more went
+    //  below MOD0, wrapped, and made the module's end a number of 2^64)
+    const u64 dynamic = mod0 + (s64)(s32)r32(img + mod0 + 4), bss_end = mod0 + (u64)r32(img + mod0 + 12),
+              module_object = mod0 + (s64)(s32)r32(img + mod0 + 24);
+    u64 end = image_size + bss_size;
+    if (bss_end > end) end = bss_end;
+    u64 symtab = mem[1] + dynsym_off, nsyms = dynsym_size / 24, strtab = mem[1] + dynstr_off, strsz = dynstr_size;
+    if (!nsyms) {  // (a header that doesn't say: they are in the dynamic section, and their count in the hash table)
+        u64 hash = 0;
+        symtab = strtab = strsz = 0;
+        for (u64 a = dynamic; a + 16 <= image_size; a += 16) {
+            const u64 tag = r64(img + a), v = r64(img + a + 8);
+            if (!tag) break;
+            if (tag == 6 && !symtab) symtab = v;
+            if (tag == 5 && !strtab) strtab = v;
+            if (tag == 10 && !strsz) strsz = v;
+            if (tag == 4 && !hash) hash = v;
+        }
+        if (hash && hash + 8 <= image_size) nsyms = r32(img + hash + 4);
+        else if (strtab > symtab) nsyms = (strtab - symtab) / 24;
+    }
+    // where its system calls are: each "svc #n" of its code (pairs: the place, the number), for whole.c to turn into branches
+    u32 count = 0;
+    for (u64 a = 0; a + 4 <= size[0]; a += 4)
+        if ((r32(img + a) & 0xFFE0001Fu) == 0xD4000001u) count++;
+    u32 *svcs = malloc((count ? count : 1) * 8);
+    if (!svcs) {
+        nx2_big_free(block);
+        return -1;
+    }
+    count = 0;
+    for (u64 a = 0; a + 4 <= size[0]; a += 4) {
+        const u32 w = r32(img + a);
+        if ((w & 0xFFE0001Fu) == 0xD4000001u) svcs[2 * count] = (u32)a, svcs[2 * count + 1] = w >> 5 & 0xFFFF, count++;
+    }
+    u64 prefix = 0x1000;
+    const u64 need_prefix = (0x80 + count * 24ull + 8 + 0xFFFull) & ~0xFFFull;
+    if (need_prefix > prefix) {
+        const u64 aligned_img = (image_size + 0xFFFull) & ~0xFFFull;
+        u8 *tmp = nx2_big_alloc(aligned_img, 0);
+        if (!tmp) {
+            nx2_log("[game] %s: no memory to grow thunk prefix to %u KB (%u system calls)\n", name, need_prefix >> 10, (u64)count);
+            free(svcs), nx2_big_free(block);
+            return -1;
+        }
+        memcpy(tmp, img, image_size);
+        nx2_big_free(block);
+        block = nx2_big_alloc(need_prefix + aligned_img, 1);
+        if (!block) {
+            nx2_log("[game] %s: no memory for %u KB with %u system-call thunks\n", name, (need_prefix + aligned_img) >> 10, (u64)count);
+            free(svcs), nx2_big_free(tmp);
+            return -1;
+        }
+        img = block + need_prefix;
+        memcpy(img, tmp, image_size);
+        nx2_big_free(tmp);
+        prefix = need_prefix;
+    }
+    strncpy(module_names[k], name, sizeof module_names[k] - 1);
+    nx2_modules[k] = (Nx2Module){module_names[k], NULL, NULL, mem[2], (end + 0xFFF) & ~0xFFFull, mod0, dynamic, symtab, nsyms, strtab, strsz, module_object};
+    nx2_images[k] = (Nx2Image){img, image_size, size[0], mem[1], size[1], svcs, count, prefix};
+    nx2_log("[game] %s: %u KB (code %x, read-only data from %x, data from %x, ends at %x, build %s); %u system calls\n", name, image_size >> 10, size[0], mem[1], mem[2],
+            nx2_modules[k].end, bid_hex[0] ? bid_hex : "none", (u64)count);
+    return 0;
+}
+
+// ---------------------------------------------------------------- the files: an image of them, made as it is read
+// What tools/nup.py's RomFS writes to a card, made here in memory and never written: the header, then the files' bytes (each at
+// a multiple of 16), then the four tables (folders and files by hash, and their entries). The tables are built; the files' bytes
+// stay where they are, in the NUP file or in a folder of the card, and a read of the image goes to them.
+typedef struct {
+    const u8 *name;
+    u32 name_len, parent, next, first_dir, first_file;  // (next: its next sibling)
+    u64 meta;                                            // where its entry is in the table
+    u32 number;                                          // its place in the image's order of folders
+} Dir;
+typedef struct {
+    const u8 *name;
+    u32 name_len, dir, next;
+    u64 meta;        // where its entry is in the table
+    u8 kind;        // 0: bytes of the NUP file as they are; 1: a zstd frame there; 2: a file of the card (a mod); 3: chunked LZ4B (codec 2)
+    u64 size, at;   // (at: where in the NUP file, or which of the card's files, in loose[])
+    u64 at2;        // (a packed file: how many bytes it is kept as)
+    u64 data;       // where its bytes are in the image's data
+} Ent;
+#define NONE 0xFFFFFFFFu
+#define NX2_AOC_MAX 64
+#define NX2_ROM_IMAGES (1 + NX2_AOC_MAX)
+typedef struct {
+    u32 index;           // 0 for the game; the add-on content's index (title & 0xFFF) for kind 2
+    u64 title;
+    Dir *dirs;
+    Ent *files;
+    u32 ndirs, nfiles, dirs_room, files_room;
+    u32 *slots, nslots;  // (a folder's children by name: an open table of numbers, a folder's with the top bit set; freed after build)
+    u32 *order;          // the files in the image's order
+    u8 head[0x200], *tables;
+    u64 tables_at, tables_size, size, data_size;
+    char *loose;         // the card's files laid over the game's: their paths, one after another (roms[0] only)
+    u64 loose_size, loose_room;
+    u32 replaced, added;
+} Rom;
+static Rom roms[NX2_ROM_IMAGES];
+static u32 rom_count;
+static const Rom *building;  // (for qsort's comparators during rom_build)
+
+static u32 child_hash(u32 parent, const u8 *name, u32 len) {
+    u32 h = parent * 2654435761u + len;
+    for (u32 k = 0; k < len; k++) h = (h ^ name[k]) * 16777619u;
+    return h;
+}
+static int slots_grow(Rom *r) {
+    const u32 n = r->nslots ? r->nslots * 2 : 64;
+    u32 *s = nx2_big_alloc(n * 4ull, 0);
+    if (!s) return -1;
+    memset(s, 0xFF, n * 4ull);
+    for (u32 k = 0; k < r->nslots; k++) {
+        const u32 v = r->slots[k];
+        if (v == NONE) continue;
+        const int is_dir = v >> 31;
+        const u32 i = v & 0x7FFFFFFF;
+        u32 at = (is_dir ? child_hash(r->dirs[i].parent, r->dirs[i].name, r->dirs[i].name_len) : child_hash(r->files[i].dir, r->files[i].name, r->files[i].name_len)) &
+                 (n - 1);
+        while (s[at] != NONE) at = (at + 1) & (n - 1);
+        s[at] = v;
+    }
+    nx2_big_free(r->slots);
+    r->slots = s, r->nslots = n;
+    return 0;
+}
+// a folder's child of that name (a folder if is_dir, else a file): its number, or NONE; *slot: where it is, or would go
+static u32 child_find(const Rom *r, u32 parent, const u8 *name, u32 len, int is_dir, u32 *slot) {
+    u32 at = child_hash(parent, name, len) & (r->nslots - 1);
+    for (;; at = (at + 1) & (r->nslots - 1)) {
+        const u32 v = r->slots[at];
+        if (v == NONE) break;
+        if ((int)(v >> 31) != is_dir) continue;
+        const u32 i = v & 0x7FFFFFFF;
+        if (is_dir ? r->dirs[i].parent == parent && r->dirs[i].name_len == len && !memcmp(r->dirs[i].name, name, len)
+                   : r->files[i].dir == parent && r->files[i].name_len == len && !memcmp(r->files[i].name, name, len)) {
+            *slot = at;
+            return i;
+        }
+    }
+    *slot = at;
+    return NONE;
+}
+static u32 dir_under(Rom *r, u32 parent, const u8 *name, u32 len) {
+    u32 slot, i = child_find(r, parent, name, len, 1, &slot);
+    if (i != NONE) return i;
+    if ((u64)(r->ndirs + r->nfiles + 1) * 2 > r->nslots) {
+        if (slots_grow(r)) return NONE;
+        child_find(r, parent, name, len, 1, &slot);
+    }
+    if (r->ndirs == r->dirs_room) {
+        const u32 room = r->dirs_room ? r->dirs_room * 2 : 64;
+        Dir *d = big_grown(r->dirs, r->dirs_room * sizeof(Dir), room * sizeof(Dir), 0);
+        if (!d) return NONE;
+        r->dirs = d, r->dirs_room = room;
+    }
+    i = r->ndirs++;
+    r->dirs[i] = (Dir){name, len, parent, r->dirs[parent].first_dir, NONE, NONE, 0, 0};
+    r->dirs[parent].first_dir = i;
+    r->slots[slot] = i | 0x80000000u;
+    return i;
+}
+// a file put in a folder: a new one, or in place of the one of that name that an earlier package had there
+static int file_put(Rom *r, u32 dir, const u8 *name, u32 len, u8 kind, u64 size, u64 at, u64 at2) {
+    u32 slot, i = child_find(r, dir, name, len, 0, &slot);
+    if (i != NONE) {
+        r->files[i].kind = kind, r->files[i].size = size, r->files[i].at = at, r->files[i].at2 = at2;
+        r->replaced++;
+        return 0;
+    }
+    if ((u64)(r->ndirs + r->nfiles + 1) * 2 > r->nslots) {
+        if (slots_grow(r)) return -1;
+        child_find(r, dir, name, len, 0, &slot);
+    }
+    if (r->nfiles == r->files_room) {
+        const u32 room = r->files_room ? r->files_room * 2 : 64;
+        Ent *e = big_grown(r->files, r->files_room * sizeof(Ent), room * sizeof(Ent), 1);
+        if (!e) return -1;
+        r->files = e, r->files_room = room;
+    }
+    i = r->nfiles++;
+    r->files[i] = (Ent){name, len, dir, r->dirs[dir].first_file, 0, kind, size, at, at2, 0};
+    r->dirs[dir].first_file = i;
+    r->slots[slot] = i;
+    r->added++;
+    return 0;
+}
+// (the walks below take one step for each folder and file they come to. In a tree each is come to once, so a walk is given as
+//  many steps as the table has entries: a table in which a folder is listed under two parents, which the depth alone lets run
+//  for 2^64 steps, stops there instead of holding the console with nothing on screen. Set again at each walk's first call)
+static u64 nup_steps;
+static void nup_count(u32 dir, int depth, u32 *dirs, u32 *files) {
+    if (!depth) nup_steps = nup.ndirs + nup.nfiles + 1;
+    if (dir >= nup.ndirs || depth > 64) return;
+    const u8 *d = nup.dirs + 0x18 * dir;
+    const u32 first = r32(d + 8), count = r32(d + 12);
+    for (u32 i = 0; i < count; i++) {
+        if (!nup_steps) return;
+        nup_steps--;
+        const u32 node = nup_child(first, i);
+        if (node < nup.ndirs) (*dirs)++, nup_count(node, depth + 1, dirs, files);
+        else (*files)++;
+    }
+}
+static int rom_init(Rom *r, u32 est_dirs, u32 est_files) {
+    const u32 droom = est_dirs < 16 ? 16 : est_dirs;
+    u32 nslots = 64;
+    const u64 need = ((u64)droom + est_files + 16) * 2;
+    while (nslots < need && nslots < (1u << 24)) nslots *= 2;
+    r->dirs = nx2_big_alloc((u64)droom * sizeof(Dir), 0);
+    r->slots = nx2_big_alloc((u64)nslots * 4, 0);
+    if (est_files) r->files = nx2_big_alloc((u64)est_files * sizeof(Ent), 1);
+    if (!r->dirs || !r->slots || (est_files && !r->files)) return -1;
+    memset(r->slots, 0xFF, (u64)nslots * 4);
+    r->dirs_room = droom, r->nslots = nslots, r->files_room = est_files;
+    r->dirs[0] = (Dir){(const u8 *)"", 0, 0, NONE, NONE, NONE, 0, 0}, r->ndirs = 1;
+    return 0;
+}
+static void rom_trim(Rom *r) {
+    nx2_big_free(r->slots), r->slots = NULL, r->nslots = 0;
+    nx2_big_free(r->dirs), r->dirs = NULL, r->ndirs = 0, r->dirs_room = 0;
+}
+// a folder of the NUP file, and all under it, laid over a folder of the image
+static int lay_nup(Rom *r, u32 from, u32 to, int depth) {
+    if (!depth) nup_steps = nup.ndirs + nup.nfiles + 1;
+    if (from >= nup.ndirs || depth > 64) return -1;
+    const u8 *d = nup.dirs + 0x18 * from;
+    const u32 first = r32(d + 8), count = r32(d + 12);
+    for (u32 i = 0; i < count; i++) {
+        if (!nup_steps) {
+            if (!depth) nx2_log("[game] its folders aren't a tree (a folder under two parents): its files aren't listed\n");
+            return -1;
+        }
+        nup_steps--;
+        const u32 node = nup_child(first, i);
+        if (node < nup.ndirs) {
+            const u8 *sub = nup.dirs + 0x18 * node;
+            const u32 mine = dir_under(r, to, nup.pool + r32(sub), r32(sub + 4));
+            if (mine == NONE || lay_nup(r, node, mine, depth + 1)) return -1;
+        } else {
+            const NupFile f = nup_file(node - nup.ndirs);
+            if (f.codec > 2) {
+                static u32 said;
+                if (said++ < 4) nx2_log("[game] a file of the NUP file is kept in a way this doesn't read (%u): left out\n", (u64)f.codec);
+                continue;
+            }
+            const u8 kind = f.codec == 2 ? 3 : f.codec;
+            if (file_put(r, to, f.name, f.name_len, kind, f.size, f.at, f.kept)) return -1;
+        }
+    }
+    return 0;
+}
+// a folder of the card, and all under it, laid over a folder of the image: the user's own files (mods). Their names and paths
+// are kept in one block (r->loose); a file's "at" is where its path begins there.
+static char *loose_add(Rom *r, const char *text, u64 len) {
+    if (r->loose_size + len + 1 > r->loose_room) {
+        const u64 room = (r->loose_room ? r->loose_room * 2 : 1u << 16) + len + 1;
+        char *l = big_grown(r->loose, r->loose_size, room, 1);
+        if (!l) return NULL;
+        // (names already taken from the block are pointed at by entries: they are moved with it)
+        if (l != r->loose) {
+            for (u32 k = 0; k < r->ndirs; k++)
+                if ((const char *)r->dirs[k].name >= r->loose && (const char *)r->dirs[k].name < r->loose + r->loose_size)
+                    r->dirs[k].name = (const u8 *)(l + ((const char *)r->dirs[k].name - r->loose));
+            for (u32 k = 0; k < r->nfiles; k++)
+                if ((const char *)r->files[k].name >= r->loose && (const char *)r->files[k].name < r->loose + r->loose_size)
+                    r->files[k].name = (const u8 *)(l + ((const char *)r->files[k].name - r->loose));
+        }
+        r->loose = l, r->loose_room = room;
+    }
+    char *at = r->loose + r->loose_size;
+    memcpy(at, text, len), at[len] = 0;
+    r->loose_size += len + 1;
+    return at;
+}
+static int lay_card(Rom *r, FsFileSystem *sd, const char *path, u32 to, int depth) {
+    static char open_path[FS_MAX_PATH];
+    if (depth > 24) return 0;
+    memset(open_path, 0, sizeof open_path);
+    strncpy(open_path, path, sizeof open_path - 1);
+    FsDir dir;
+    if (fsFsOpenDirectory(sd, open_path, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &dir)) return depth ? -1 : 1;  // (1: no such folder)
+    static FsDirectoryEntry entries[16];
+    for (;;) {
+        s64 got = 0;
+        if (fsDirRead(&dir, &got, 16, entries) || got <= 0) break;
+        for (s64 e = 0; e < got; e++) {
+            const u64 len = strlen(entries[e].name), path_len = strlen(path);
+            if (path_len + 1 + len >= FS_MAX_PATH) continue;
+            // (the folder Code at the set's top isn't the game's: it holds the mods' code and switches, hook.c)
+            if (!depth && entries[e].type == FsDirEntryType_Dir && !strcmp(entries[e].name, "Code")) continue;
+            char full[FS_MAX_PATH];
+            memcpy(full, path, path_len), full[path_len] = '/', memcpy(full + path_len + 1, entries[e].name, len + 1);
+            char *kept = loose_add(r, full, path_len + 1 + len);  // (the whole path; its last part is the name)
+            if (!kept) continue;
+            // (the block may have moved: names are offsets into it until the end, see lay_card's caller)
+            const u64 kept_at = (u64)(kept - r->loose);
+            const u8 *name = (const u8 *)r->loose + kept_at + path_len + 1;
+            if (entries[e].type == FsDirEntryType_Dir) {
+                const u32 mine = dir_under(r, to, name, (u32)len);
+                if (mine != NONE) {
+                    // (this folder's own listing is done before going down: the entries' place is one, shared)
+                    FsDirectoryEntry held[16];
+                    memcpy(held, entries, sizeof held);
+                    lay_card(r, sd, full, mine, depth + 1);
+                    memcpy(entries, held, sizeof held);
+                }
+            } else {
+                file_put(r, to, name, (u32)len, 2, (u64)entries[e].file_size, kept_at, 0);
+            }
+        }
+    }
+    fsDirClose(&dir);
+    return 0;
+}
+
+// (the names in order, as the image has a folder's children: by their bytes, the shorter first where one begins the other)
+static int by_name(const u8 *a, u32 an, const u8 *b, u32 bn) {
+    const int c = memcmp(a, b, an < bn ? an : bn);
+    return c ? c : (an > bn) - (an < bn);
+}
+static int dirs_by_name(const void *x, const void *y) {
+    const Dir *a = &building->dirs[*(const u32 *)x], *b = &building->dirs[*(const u32 *)y];
+    return by_name(a->name, a->name_len, b->name, b->name_len);
+}
+static int files_by_name(const void *x, const void *y) {
+    const Ent *a = &building->files[*(const u32 *)x], *b = &building->files[*(const u32 *)y];
+    return by_name(a->name, a->name_len, b->name, b->name_len);
+}
+static u32 name_hash(u32 parent, const u8 *name, u32 len) {
+    u32 h = parent ^ 123456789u;
+    for (u32 k = 0; k < len; k++) h = ((h >> 5) | (h << 27)) ^ name[k];
+    return h;
+}
+static u32 buckets(u32 n) {
+    if (n < 3) return 3;
+    if (n < 19) return n | 1;
+    while (!(n % 2) || !(n % 3) || !(n % 5) || !(n % 7) || !(n % 11) || !(n % 13) || !(n % 17)) n++;
+    return n;
+}
+static u32 pad4(u32 n) { return (n + 3) & ~3u; }
+
+static int rom_build(Rom *r) {
+    building = r;
+    // every folder's children put in order, and the folders numbered as the image has them: the root, then level by level
+    u32 *sorted = nx2_big_alloc(((u64)r->ndirs + r->nfiles + 1) * 4, 0), *level = nx2_big_alloc(r->ndirs * 4ull, 0);
+    r->order = nx2_big_alloc((r->nfiles ? r->nfiles : 1) * 4ull, 1);
+    if (!sorted || !level || !r->order) {
+        nx2_big_free(sorted), nx2_big_free(level);
+        return -1;
+    }
+    u32 queued = 0;
+    level[queued++] = 0;
+    for (u32 q = 0; q < queued; q++) {
+        Dir *d = &r->dirs[level[q]];
+        d->number = q;
+        u32 n = 0;
+        for (u32 c = d->first_dir; c != NONE; c = r->dirs[c].next) sorted[n++] = c;
+        qsort(sorted, n, 4, dirs_by_name);
+        d->first_dir = n ? sorted[0] : NONE;
+        for (u32 k = 0; k < n; k++) r->dirs[sorted[k]].next = k + 1 < n ? sorted[k + 1] : NONE, level[queued++] = sorted[k];
+        d = &r->dirs[level[q]];
+        n = 0;
+        for (u32 c = d->first_file; c != NONE; c = r->files[c].next) sorted[n++] = c;
+        qsort(sorted, n, 4, files_by_name);
+        d->first_file = n ? sorted[0] : NONE;
+        for (u32 k = 0; k < n; k++) r->files[sorted[k]].next = k + 1 < n ? sorted[k + 1] : NONE;
+    }
+    nx2_big_free(sorted);
+    if (queued != r->ndirs) {
+        nx2_big_free(level);
+        return -1;
+    }
+    // where each entry is in its table, and each file's bytes in the data
+    // (The sums are of 64 bits. As 32, a table of 2^20 files with names of 4 KB came to 4 GB, which is 9 MB as a 32-bit number:
+    //  9 MB were asked for, the table was written where each entry's 32-bit place said, and most of it lay 4 GB away.)
+    u64 dirs_size = 0, files_size = 0, data = 0;
+    u32 in_order = 0;
+    for (u32 q = 0; q < r->ndirs; q++) r->dirs[level[q]].meta = dirs_size, dirs_size += 0x18 + pad4(r->dirs[level[q]].name_len);
+    for (u32 q = 0; q < r->ndirs; q++)
+        for (u32 f = r->dirs[level[q]].first_file; f != NONE; f = r->files[f].next) {
+            Ent *e = &r->files[f];
+            data = (data + 15) & ~15ull;
+            e->meta = files_size, e->data = data;
+            files_size += 0x20 + pad4(e->name_len), data += e->size;
+            r->order[in_order++] = f;
+        }
+    const u32 dir_buckets = buckets(r->ndirs), file_buckets = buckets(r->nfiles);
+    r->data_size = data;
+    r->tables_at = (0x200 + data + 15) & ~15ull;
+    r->tables_size = 4ull * dir_buckets + dirs_size + 4ull * file_buckets + files_size;
+    // (The places written in the tables are of 32 bits, and NONE is one of them: an entry's place, and the end of its table, are
+    //  held under 2^32 - 1. A table past that has its entries at places it cannot tell, so it is not built.)
+    if (dirs_size >= NONE || files_size >= NONE || r->tables_size >= NONE) {
+        nx2_log("[game] the tables of the files come to %u MB, more than the image can tell the places of: not built\n", r->tables_size >> 20);
+        nx2_big_free(level);
+        return -1;
+    }
+    r->tables = nx2_big_alloc(r->tables_size, 1);
+    if (!r->tables) {
+        nx2_big_free(level);
+        return -1;
+    }
+    u8 *dir_hash = r->tables, *dir_table = dir_hash + 4ull * dir_buckets, *file_hash = dir_table + dirs_size, *file_table = file_hash + 4ull * file_buckets;
+    memset(r->tables, 0, r->tables_size);
+    memset(dir_hash, 0xFF, 4ull * dir_buckets), memset(file_hash, 0xFF, 4ull * file_buckets);
+    // (the places written in the tables are of 32 bits: an entry's place is held to what 32 bits can tell before it is written,
+    //  so that a table too large for that is refused rather than written with places that are not where the entries are)
+    for (u32 q = 0; q < r->ndirs; q++) {
+        const Dir *d = &r->dirs[level[q]];
+        const u64 parent = r->dirs[d->parent].meta;
+        u8 *t = dir_table + d->meta, *bucket = dir_hash + 4ull * (name_hash((u32)parent, d->name, d->name_len) % dir_buckets);
+        w32(t, parent), w32(t + 4, q && d->next != NONE ? r->dirs[d->next].meta : NONE);
+        w32(t + 8, d->first_dir != NONE ? r->dirs[d->first_dir].meta : NONE), w32(t + 12, d->first_file != NONE ? r->files[d->first_file].meta : NONE);
+        w32(t + 16, r32(bucket)), w32(t + 20, d->name_len);
+        memcpy(t + 0x18, d->name, d->name_len);
+        w32(bucket, d->meta);
+        for (u32 f = d->first_file; f != NONE; f = r->files[f].next) {
+            const Ent *e = &r->files[f];
+            u8 *u = file_table + e->meta, *b = file_hash + 4ull * (name_hash((u32)d->meta, e->name, e->name_len) % file_buckets);
+            w32(u, d->meta), w32(u + 4, e->next != NONE ? r->files[e->next].meta : NONE);
+            w64(u + 8, e->data), w64(u + 16, e->size);
+            w32(u + 24, r32(b)), w32(u + 28, e->name_len);
+            memcpy(u + 0x20, e->name, e->name_len);
+            w32(b, e->meta);
+        }
+    }
+    nx2_big_free(level);
+    // the header: its own length, then where each table is and how long, then where the files' bytes begin
+    u64 at = r->tables_at;
+    const u64 sizes[4] = {4ull * dir_buckets, dirs_size, 4ull * file_buckets, files_size};
+    memset(r->head, 0, sizeof r->head);
+    w64(r->head, 0x50);
+    for (int k = 0; k < 4; k++) w64(r->head + 8 + 16 * k, at), w64(r->head + 16 + 16 * k, sizes[k]), at += sizes[k];
+    w64(r->head + 0x48, 0x200);
+    r->size = at;
+    return 0;
+}
+
+u64 nx2_game_rom_size(void) { return roms[0].size; }
+u32 nx2_game_aoc_count(void) { return rom_count > 1 ? rom_count - 1 : 0; }
+u32 nx2_game_aoc_index(u32 which) { return which + 1 < rom_count ? roms[which + 1].index : 0; }
+u64 nx2_game_aoc_size(u32 which) { return which + 1 < rom_count ? roms[which + 1].size : 0; }
+
+// The card's files that are laid over the game's, a few kept open: the one read longest ago is closed for the next.
+#define OPEN 6
+static struct {
+    FsFile file;
+    u64 at, age;
+    int open;
+} kept[OPEN];
+static u64 kept_clock;
+static u32 kept_lock;
+static u32 loose_read(u64 which, u64 offset, u8 *to, u64 size) {
+    nx2_fs_lock(&kept_lock);
+    int slot = -1, oldest = -1;
+    for (int k = 0; k < OPEN; k++)
+        if (kept[k].open && kept[k].at == which) slot = k;
+    for (int k = 0; k < OPEN && slot < 0; k++)
+        if (!kept[k].open) {
+            oldest = k;
+            break;
+        } else if (oldest < 0 || kept[k].age < kept[oldest].age) {
+            oldest = k;
+        }
+    u32 rc = 0;
+    if (slot < 0) {
+        slot = oldest;
+        if (kept[slot].open) nx2_fs_file_close(&kept[slot].file), kept[slot].open = 0;
+        rc = nup.sd ? nx2_fs_open_file(nup.sd, roms[0].loose + which, FsOpenMode_Read, &kept[slot].file) : 0x2EE202u;
+        if (!rc) kept[slot].open = 1, kept[slot].at = which;
+    }
+    u64 done = 0;
+    while (!rc && done < size) {
+        const u64 take = (size - done) < (4u << 20) ? (size - done) : (4u << 20);
+        u64 got = 0;
+        rc = nx2_fs_file_read(&kept[slot].file, (s64)(offset + done), to + done, take, &got);
+        if (!rc && got != take) rc = 0x2EE202u;
+        done += take;
+    }
+    if (!rc) kept[slot].age = ++kept_clock;
+    nx2_fs_unlock(&kept_lock);
+    return rc;
+}
+
+// A file kept packed in the NUP file (one Zstandard frame each): unpacked whole the first time any of it is read, and kept while
+// there is room, the one read longest ago let go first. The reads come on the game's threads, where nothing of the C library is
+// to be used; so the unpacking, which asks it for memory, is a thread of the port's own, and the game's thread waits for it.
+#define UNPACKED 64
+static struct {
+    u32 rom, file;  // which image and which of its files (file == NONE: a free place)
+    u8 *bytes;
+    u64 size, age;
+    u32 held;       // threads copying out of it now: not let go while any is
+} unpacked[UNPACKED];
+static u64 unpacked_room = 192ull << 20, unpacked_total, unpacked_clock;
+static u32 unpacked_lock, asking_lock;
+static volatile u32 asked_rom, asked_file = NONE, asked_state, asked_rc;  // (state: 0 nothing asked, 1 asked, 2 done)
+static Thread unpacker;
+static int unpacker_up;
+static void take(u32 *lock) {
+    nx2_spin_lock(lock);
+}
+static void give(u32 *lock) { nx2_spin_unlock(lock); }
+// How much of the loader's own memory can still be had, found by asking: the largest piece, and how much in pieces of 8 MB.
+// (Only where the C library may be used: the program's start, the thread that unpacks.)
+static void room_said(const char *when) {
+    extern u64 heapGetTotalSize(void), heapGetFreeSize(void);  // (libounce's: its allocator's own count)
+    u64 all, largest;
+    big_left(&all, &largest);
+    nx2_log("[game] the loader's own memory, %s: of the %u MB kept for large pieces %u MB are free, %u MB in one piece; the allocator has %u MB free of %u\n", when,
+            nx2_big_size >> 20, all >> 20, largest >> 20, heapGetFreeSize() >> 20, heapGetTotalSize() >> 20);
+}
+
+static void unpack_one(u32 rom_idx, u32 file) {
+    const Ent *e = &roms[rom_idx].files[file];
+    const u64 kept_size = e->at2;
+    u8 *out = NULL;
+    u32 rc = 0, let_go = 0;
+    const char *why = "";
+    // room for it: the ones read longest ago go, down to none (a file larger than all the room there is still has its turn)
+    for (int tries = 0; !out && tries <= UNPACKED; tries++) {
+        take(&unpacked_lock);
+        while (unpacked_total + e->size > unpacked_room || tries) {
+            int oldest = -1;
+            for (int k = 0; k < UNPACKED; k++)
+                if (unpacked[k].file != NONE && !unpacked[k].held && (oldest < 0 || unpacked[k].age < unpacked[oldest].age)) oldest = k;
+            if (oldest < 0) break;
+            nx2_big_free(unpacked[oldest].bytes);
+            unpacked_total -= unpacked[oldest].size, unpacked[oldest].file = NONE, unpacked[oldest].bytes = NULL, let_go++;
+            if (tries) break;  // (no memory for it even so: one more goes at each try)
+        }
+        give(&unpacked_lock);
+        out = nx2_big_alloc(e->size, 0);
+    }
+    if (!out) rc = 0x2EE202, why = "no memory for it";
+    // The packed bytes are read a piece at a time and unpacked straight into the file's own memory: a film of 65 MB, read whole
+    // and then unpacked, asked for twice its size at once, and a game was ended for want of it (log, 2026-11-25).
+    enum { PIECE = 1 << 20 };
+    static ZSTD_DCtx *z;
+    static u8 *piece;
+    if (!z) z = ZSTD_createDCtx();
+    if (!piece) piece = malloc(PIECE);
+    if (!rc && (!z || !piece)) rc = 0x2EE202, why = "no memory for the decoder";
+    if (!rc) {
+        ZSTD_DCtx_reset(z, ZSTD_reset_session_only);
+        ZSTD_DCtx_setParameter(z, ZSTD_d_stableOutBuffer, 1);
+        ZSTD_outBuffer to = {out, e->size, 0};
+        size_t left = 1;
+        for (u64 done = 0; !rc && done < kept_size && left;) {
+            const u64 n = kept_size - done < PIECE ? kept_size - done : PIECE;
+            if (nup_read(e->at + done, piece, n)) {
+                rc = 0x2EE202, why = "the NUP file couldn't be read";
+                break;
+            }
+            ZSTD_inBuffer from = {piece, n, 0};
+            while (from.pos < from.size && left) {
+                left = ZSTD_decompressStream(z, &to, &from);
+                if (ZSTD_isError(left)) {
+                    rc = 0x2EE202, why = "its bytes are not what was packed (damaged)";
+                    break;
+                }
+            }
+            done += n;
+        }
+        if (!rc && (left || to.pos != e->size)) rc = 0x2EE202, why = "its bytes end early (damaged)";
+    }
+    if (!rc) {
+        take(&unpacked_lock);
+        int place = -1;
+        for (int k = 0; k < UNPACKED && place < 0; k++)
+            if (unpacked[k].file == NONE) place = k;
+        if (place < 0) {  // (every place taken: the one read longest ago gives its own)
+            for (int k = 0; k < UNPACKED; k++)
+                if (!unpacked[k].held && (place < 0 || unpacked[k].age < unpacked[place].age)) place = k;
+            if (place >= 0) nx2_big_free(unpacked[place].bytes), unpacked_total -= unpacked[place].size;
+        }
+        if (place >= 0) unpacked[place].rom = rom_idx, unpacked[place].file = file, unpacked[place].bytes = out, unpacked[place].size = e->size, unpacked[place].age = ++unpacked_clock, unpacked[place].held = 0, unpacked_total += e->size;
+        else rc = 0x2EE202, why = "every unpacked file is being read";
+        give(&unpacked_lock);
+    }
+    if (rc) {
+        nx2_big_free(out);
+        static u32 said;
+        if (said < 2) room_said("as a file couldn't be unpacked");
+        if (said++ < 8) nx2_log("[game] a file kept packed in the NUP file couldn't be unpacked (%u KB to %u KB): %s; %u others were let go for it, %u MB of them are kept\n",
+                                kept_size >> 10, e->size >> 10, why, (u64)let_go, unpacked_total >> 20);
+    }
+    asked_rc = rc;
+}
+static void unpacker_main(void *arg) {
+    (void)arg;
+    for (;;) {
+        if (__atomic_load_n(&asked_state, __ATOMIC_ACQUIRE) == 1) {
+            unpack_one(asked_rom, asked_file);
+            __atomic_store_n(&asked_state, 2, __ATOMIC_RELEASE);
+        } else {
+            svcSleepThread(300000);
+        }
+    }
+}
+static u32 packed_read(u32 rom_idx, u32 file, u64 offset, u8 *to, u64 size) {
+    for (int round = 0; round < 3; round++) {
+        take(&unpacked_lock);
+        int at = -1;
+        for (int k = 0; k < UNPACKED && at < 0; k++)
+            if (unpacked[k].file == file && unpacked[k].rom == rom_idx) at = k;
+        if (at >= 0) unpacked[at].held++, unpacked[at].age = ++unpacked_clock;
+        give(&unpacked_lock);
+        if (at >= 0) {
+            const int inside = offset + size <= unpacked[at].size;
+            if (inside) memcpy(to, unpacked[at].bytes + offset, size);
+            take(&unpacked_lock);
+            unpacked[at].held--;
+            give(&unpacked_lock);
+            return inside ? 0 : 0x2EE202;
+        }
+        if (!unpacker_up) return 0x2EE202;
+        take(&asking_lock);  // (one file asked for at a time; another thread may have asked for this one meanwhile: looked for again above)
+        take(&unpacked_lock);
+        int there = 0;
+        for (int k = 0; k < UNPACKED && !there; k++) there = unpacked[k].file == file && unpacked[k].rom == rom_idx;
+        give(&unpacked_lock);
+        u32 rc = 0;
+        if (!there) {
+            asked_rom = rom_idx, asked_file = file;
+            __atomic_store_n(&asked_state, 1, __ATOMIC_RELEASE);
+            while (__atomic_load_n(&asked_state, __ATOMIC_ACQUIRE) != 2) svcSleepThread(100000);
+            rc = asked_rc;
+            __atomic_store_n(&asked_state, 0, __ATOMIC_RELEASE);
+        }
+        give(&asking_lock);
+        if (rc) return rc;
+    }
+    return 0x2EE202;
+}
+
+// A read of an image: from the header, from a file's bytes wherever they are, from the tables; nothing where there is nothing.
+static u32 rom_image_read(u32 which, u64 offset, u8 *to, u64 size, u64 *got) {
+    *got = 0;
+    if (which >= rom_count) return 0x2EE202;
+    const Rom *r = &roms[which];
+    while (size) {
+        u64 take = size;
+        u32 rc = 0;
+        if (offset < 0x200) {
+            if (take > 0x200 - offset) take = 0x200 - offset;
+            memcpy(to, r->head + offset, take);
+        } else if (offset >= r->tables_at) {
+            if (offset - r->tables_at >= r->tables_size) return 0x2EE202;
+            if (take > r->tables_size - (offset - r->tables_at)) take = r->tables_size - (offset - r->tables_at);
+            memcpy(to, r->tables + (offset - r->tables_at), take);
+        } else {
+            const u64 in = offset - 0x200;
+            // the last file that begins at or before this place: its bytes, or the gap after them
+            u32 lo = 0, hi = r->nfiles;
+            while (lo < hi) {
+                const u32 mid = lo + (hi - lo) / 2;
+                if (r->files[r->order[mid]].data <= in) lo = mid + 1;
+                else hi = mid;
+            }
+            const Ent *e = lo ? &r->files[r->order[lo - 1]] : NULL;
+            const u64 next = lo < r->nfiles ? r->files[r->order[lo]].data : r->tables_at - 0x200;
+            if (e && in < e->data + e->size) {
+                if (take > e->data + e->size - in) take = e->data + e->size - in;
+                if (e->kind == 0) {
+                    // (a read that takes very long is said, a few dozen times at most: a game that stops for a moment as it
+                    // reads says here whether the card was what it waited for. Not every slow one: a line said is a wait too.)
+                    const u64 began = armGetSystemTick();
+                    rc = nup_read(e->at + (in - e->data), to, take);
+                    const u64 ms = armTicksToNs(armGetSystemTick() - began) / 1000000;
+                    static u32 slow;
+                    if (ms >= 100 && slow++ < 48)
+                        nx2_log("[rom] a read of %u KB, %u MB into the NUP file, took %u ms\n", take >> 10, (e->at + (in - e->data)) >> 20, ms);
+                } else if (e->kind == 2) {
+                    rc = loose_read(e->at, in - e->data, to, take);
+                } else if (e->kind == 3) {
+                    rc = nx2_lz4b_read(&lz4b_cache, e->at, e->at2, e->size, in - e->data, to, take);
+                } else {
+                    rc = packed_read(which, r->order[lo - 1], in - e->data, to, take);
+                }
+            } else {  // (between two files, or before the tables: nothing)
+                if (take > next - in) take = next - in;
+                memset(to, 0, take);
+            }
+        }
+        if (rc) return rc;
+        to += take, offset += take, size -= take, *got += take;
+    }
+    return 0;
+}
+u32 nx2_game_rom_read(u64 offset, u8 *to, u64 size, u64 *got) { return rom_image_read(0, offset, to, size, got); }
+u32 nx2_game_aoc_read(u32 which, u64 offset, u8 *to, u64 size, u64 *got) {
+    return which + 1 < rom_count ? rom_image_read(which + 1, offset, to, size, got) : 0x2EE202;
+}
+
+// ---------------------------------------------------------------- the game's own table of heaps
+// tools/heapdef.py, here: a game that keeps a stretch of address space apart from its heap (the heap "VirtualAddressMemory" of its
+// table System/HeapSize/*.HeapDef.byml) sizes itself by the console's whole memory, and is told of that. The table is a BYML
+// file, as a rule packed with Zstandard and one of the game's own dictionaries (Pack/ZsDic.pack.zs, an archive of them).
+static const Ent *rom_find(const Rom *r, const char *path) {
+    u32 dir = 0;
+    for (;;) {
+        const char *slash = strchr(path, '/');
+        u32 slot;
+        if (!slash) {
+            const u32 f = child_find(r, dir, (const u8 *)path, (u32)strlen(path), 0, &slot);
+            return f == NONE ? NULL : &r->files[f];
+        }
+        dir = child_find(r, dir, (const u8 *)path, (u32)(slash - path), 1, &slot);
+        if (dir == NONE) return NULL;
+        path = slash + 1;
+    }
+}
+// a file of the image, whole, in memory of its own (to be freed); NULL if it can't be had
+static u8 *rom_whole(const Ent *e) {
+    if (!e || e->size > (64u << 20)) return NULL;
+    u8 *out = nx2_big_alloc(e->size, 0);
+    u32 rc = out ? 0 : 1;
+    if (!rc && e->kind == 0) rc = nup_read(e->at, out, e->size);
+    else if (!rc && e->kind == 2) rc = loose_read(e->at, 0, out, e->size);
+    else if (!rc && e->kind == 3) rc = nx2_lz4b_read(&lz4b_cache, e->at, e->at2, e->size, 0, out, e->size);
+    else if (!rc) {
+        u8 *packed = nx2_big_alloc(e->at2, 0);
+        rc = !packed || nup_read(e->at, packed, e->at2) || ZSTD_decompress(out, e->size, packed, e->at2) != e->size;
+        nx2_big_free(packed);
+    }
+    if (rc) nx2_big_free(out), out = NULL;
+    return out;
+}
+// a Zstandard frame unpacked with a dictionary (or none): its bytes, in memory of their own, or NULL
+static u8 *unpack_with(const u8 *raw, u64 size, const u8 *dict, u64 dict_size, u64 *out_size) {
+    unsigned long long whole = ZSTD_getFrameContentSize(raw, size);
+    if (whole == ZSTD_CONTENTSIZE_ERROR) return NULL;
+    if (whole == ZSTD_CONTENTSIZE_UNKNOWN || whole > (64u << 20)) whole = 16u << 20;
+    u8 *out = nx2_big_alloc(whole, 0);
+    ZSTD_DCtx *z = ZSTD_createDCtx();
+    const size_t got = out && z ? ZSTD_decompress_usingDict(z, out, whole, raw, size, dict, dict_size) : (size_t)-1;
+    ZSTD_freeDCtx(z);
+    if (!out || ZSTD_isError(got)) {
+        nx2_big_free(out);
+        return NULL;
+    }
+    *out_size = got;
+    return out;
+}
+// (a BYML map's entry of that key: its kind and its value, or kind 0)
+static u32 byml_get(const u8 *b, u64 size, u64 map, const char *key, u32 *value) {
+    const u64 keys = r32(b + 4);
+    if (map + 4 > size || b[map] != 0xC1 || keys + 4 > size || b[keys] != 0xC2) return 0;
+    const u32 n = r32(b + map) >> 8, nkeys = r32(b + keys) >> 8;
+    for (u32 k = 0; k < n && map + 12 + 8ull * k <= size; k++) {
+        const u32 w = r32(b + map + 4 + 8 * k), index = w & 0xFFFFFF;
+        if (index >= nkeys || keys + 8 + 4ull * index > size) continue;
+        const u64 at = keys + r32(b + keys + 4 + 4 * index);
+        if (at < size && !strncmp((const char *)b + at, key, size - at) ) {
+            *value = r32(b + map + 8 + 8 * k);
+            return w >> 24;
+        }
+    }
+    return 0;
+}
+// (a BYML integer entry decoded to signed KB: 1 if an integer type, 0 otherwise)
+static int byml_size_kb(const u8 *b, u64 size, u32 kind, u32 v, s64 *out) {
+    if (kind == 0xD1) {
+        *out = (s32)v;
+        return 1;
+    }
+    if (kind == 0xD3) {
+        *out = (s64)(u64)v;
+        return 1;
+    }
+    if (kind == 0xD4 && (u64)v + 8 <= size) {
+        *out = (s64)r64(b + v);
+        return 1;
+    }
+    if (kind == 0xD5 && (u64)v + 8 <= size) {
+        const u64 raw = r64(b + v);
+        if (raw > (u64)INT64_MAX) return 0;
+        *out = (s64)raw;
+        return 1;
+    }
+    return 0;
+}
+// (walk a HeapDef.byml Heaps map once: VirtualAddressMemory Size in KB, sum of top-level fixed heaps, and count of non-Reserved auto-sized top-level heaps)
+static void byml_scan_heaps(const u8 *b, u64 size, u64 map, u64 *vam_kb, u64 *fixed_kb, u32 *auto_heaps) {
+    const u64 keys = r32(b + 4);
+    if (map + 4 > size || b[map] != 0xC1 || keys + 4 > size || b[keys] != 0xC2) return;
+    const u32 n = r32(b + map) >> 8, nkeys = r32(b + keys) >> 8;
+    for (u32 k = 0; k < n && map + 12 + 8ull * k <= size; k++) {
+        const u32 w = r32(b + map + 4 + 8 * k), entry_kind = w >> 24, index = w & 0xFFFFFF;
+        if (entry_kind != 0xC1 || index >= nkeys || keys + 8 + 4ull * index > size) continue;
+        const u64 at = keys + r32(b + keys + 4 + 4 * index);
+        if (at >= size) continue;
+        const u32 entry_val = r32(b + map + 8 + 8 * k);
+        u32 sv = 0, pv = 0;
+        const u32 sk = byml_get(b, size, entry_val, "Size", &sv);
+        s64 sz_kb = 0;
+        if (!byml_size_kb(b, size, sk, sv, &sz_kb)) continue;
+        const int is_vam = (size - at > 20) && !memcmp(b + at, "VirtualAddressMemory", 21);
+        if (is_vam) {
+            if (sz_kb > 0) *vam_kb = (u64)sz_kb;
+        } else if (!byml_get(b, size, entry_val, "Parent", &pv)) {
+            if (sz_kb > 0 && (u64)sz_kb < (64ull << 20)) {
+                *fixed_kb += (u64)sz_kb;
+            } else if (sz_kb < 0) {
+                const int is_reserved = (size - at > 8) && !memcmp(b + at, "Reserved", 9);
+                if (!is_reserved) (*auto_heaps)++;
+            }
+        }
+    }
+}
+static void heaps_read(void) {
+    // the table: of those in System/HeapSize (across the game's RomFS and any add-on content such as a Switch 2 Edition
+    // upgrade pack), the Switch 2's own ("Ounce" in its name), and of those the game's as sold ("Product")
+    const Rom *best_rom = NULL;
+    const Ent *table = NULL;
+    int best = -1;
+    for (u32 ri = 0; ri < rom_count; ri++) {
+        const Rom *r = &roms[ri];
+        if (!r->dirs || !r->slots) continue;
+        u32 slot;
+        const u32 system = child_find(r, 0, (const u8 *)"System", 6, 1, &slot);
+        const u32 folder = system == NONE ? NONE : child_find(r, system, (const u8 *)"HeapSize", 8, 1, &slot);
+        for (u32 f = folder == NONE ? NONE : r->dirs[folder].first_file; f != NONE; f = r->files[f].next) {
+            const Ent *e = &r->files[f];
+            char name[160] = {0};
+            memcpy(name, e->name, e->name_len < sizeof name - 1 ? e->name_len : sizeof name - 1);
+            if (!strstr(name, ".HeapDef.byml")) continue;
+            const int score = (strstr(name, "Ounce") ? 2 : 0) + (strstr(name, "Product") ? 1 : 0);
+            if (score > best) best = score, table = e, best_rom = r;
+        }
+    }
+    if (!table) return;
+    u8 *raw = rom_whole(table), *byml = NULL;
+    u64 size = table->size;
+    if (raw && size >= 4 && r32(raw) == 0xFD2FB528u) {  // (packed: with one of the game's dictionaries, or with none)
+        const Ent *pack = rom_find(best_rom, "Pack/ZsDic.pack.zs");
+        if (!pack && best_rom != &roms[0] && roms[0].dirs && roms[0].slots) pack = rom_find(&roms[0], "Pack/ZsDic.pack.zs");
+        u8 *packed = rom_whole(pack), *dicts = NULL;
+        u64 dicts_size = 0;
+        if (packed) dicts = unpack_with(packed, pack->size, NULL, 0, &dicts_size);
+        nx2_big_free(packed);
+        if (dicts && dicts_size > 0x28 && !memcmp(dicts, "SARC", 4) && dicts[6] == 0xFF && dicts[7] == 0xFE) {
+            const u64 data = r32(dicts + 0xC), count = dicts[0x1A] | (u64)dicts[0x1B] << 8;
+            for (u64 k = 0; k < count && !byml && 0x30 + 16 * k <= dicts_size; k++) {
+                const u64 start = data + r32(dicts + 0x20 + 16 * k + 8), end = data + r32(dicts + 0x20 + 16 * k + 12);
+                if (start <= end && end <= dicts_size) byml = unpack_with(raw, table->size, dicts + start, end - start, &size);
+            }
+        }
+        nx2_big_free(dicts);
+        if (!byml) byml = unpack_with(raw, table->size, NULL, 0, &size);
+        nx2_big_free(raw);
+    } else {
+        byml = raw;
+    }
+    u32 v = 0, auto_heaps = 0;
+    u64 kb = 0, fixed_kb = 0;
+    if (byml && size > 16 && byml[0] == 'Y' && byml[1] == 'B') {
+        const u64 root = r32(byml + 12);
+        if (byml_get(byml, size, root, "Heaps", &v) == 0xC1) byml_scan_heaps(byml, size, v, &kb, &fixed_kb, &auto_heaps);
+    }
+    if (!byml) nx2_log("[game] the game's table of heaps (%u KB) couldn't be unpacked: it is told of memory as a game that has none\n", table->size >> 10);
+    else if (kb >= 1024 && kb < (16ull << 20)) {
+        nx2_game_apart_mb = (u32)(kb >> 10), nx2_game_mb = 8992, nx2_game_room_mb = 64;
+        if (fixed_kb > 0 && fixed_kb < (16ull << 20)) nx2_game_fixed_mb = (u32)((fixed_kb + 1023) >> 10);
+        nx2_game_auto_heaps = auto_heaps;
+        nx2_log("[game] the game's own table of heaps keeps %u MB of address space apart from its heap (%u MB fixed, %u auto): it is told of the console's 8992 MB, as on its console\n",
+                (u64)nx2_game_apart_mb, (u64)nx2_game_fixed_mb, (u64)nx2_game_auto_heaps);
+    } else if (fixed_kb >= (5120ull << 10) && fixed_kb < (16ull << 20)) {
+        // (Some Switch 2 games reserve address space in code without a VirtualAddressMemory entry in
+        // HeapDef.byml while declaring 5+ GB of fixed top-level heaps: telling them less than the console's 8992 MB starves their
+        // remaining heaps at boot.)
+        const u32 fixed_mb = (u32)((fixed_kb + 1023) >> 10);
+        u32 apart = 8992 > fixed_mb + 900 ? 8992 - fixed_mb - 900 : 1024;
+        if (apart < 1024) apart = 1024;
+        if (apart > 1500) apart = 1500;
+        nx2_game_apart_mb = apart, nx2_game_mb = 8992, nx2_game_room_mb = 64;
+        nx2_log("[game] the game's own table of heaps has %u MB of fixed heaps and no VirtualAddressMemory entry: it is told of the console's 8992 MB (assuming %u MB apart)\n",
+                (u64)fixed_mb, (u64)nx2_game_apart_mb);
+    } else
+        nx2_log("[game] the game's own table of heaps keeps no address space apart from its heap\n");
+    nx2_big_free(byml);
+}
+
+// ---------------------------------------------------------------- the game's folder and its settings
+// game.cfg: lines of key=value (docs/layout.md of nx2-flow). The value of a key, or "" when it isn't there.
+static void setting_in(const char *path, const char *key, char *to, u64 room) {
+    to[0] = 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[1100];  // (the names of the mods checked, modson, may be many)
+    const u64 len = strlen(key);
+    while (fgets(line, sizeof line, f))
+        if (!strncmp(line, key, len) && line[len] == '=') {
+            u64 n = strlen(line + len + 1);
+            while (n && (line[len + n] == '\n' || line[len + n] == '\r' || line[len + n] == ' ')) n--;
+            if (n >= room) n = room - 1;
+            memcpy(to, line + len + 1, n), to[n] = 0;
+        }
+    fclose(f);
+}
+static void setting(const char *key, char *to, u64 room) { setting_in(nx2_file("game.cfg"), key, to, room); }
+
+// <folder>/readtest: how fast the card gives pieces of the NUP file, measured before the game starts, and of one more file beside
+// it if the switch file names one (a path of the card, as "/folder/file"): for telling whether a file that was written on the
+// console is read slower than one written on a computer. Pieces of three sizes, from places all over the file and from places
+// each a little after the last.
+static void read_test(void) {
+    if (nup.nsp || nup.remote) return;  // (an NSP's reads go through nsp.c, a USB drive's or a PC's through remote.c)
+    FILE *t = fopen(nx2_file("readtest"), "rb");
+    if (!t) return;
+    char other[256] = "";
+    if (fgets(other, sizeof other, t)) {
+        u64 n = strlen(other);
+        while (n && (other[n - 1] == '\n' || other[n - 1] == '\r' || other[n - 1] == ' ')) other[--n] = 0;
+    }
+    fclose(t);
+    static u8 piece[1 << 20] __attribute__((aligned(0x1000)));
+    FsFile second;
+    const int two = other[0] && R_SUCCEEDED(fsFsOpenFile(fsdevGetDeviceFileSystem("sdmc"), other, FsOpenMode_Read, &second));
+    static const u64 sizes[3] = {64u << 10, 256u << 10, 900u << 10};
+    for (int f = 0; f < (two ? 2 : 1); f++) {
+        FsFile *file = f ? &second : &nup.parts[0].file;
+        s64 size = 0;
+        fsFileGetSize(file, &size);
+        for (int far = 1; far >= 0; far--)
+            for (int s = 0; s < 3; s++) {
+                u64 seed = 12345, at = (u64)size / 3, sum = 0, most = 0;
+                u32 bad = 0;
+                for (int k = 0; k < 48; k++) {
+                    seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+                    if (far) at = (seed >> 20) % ((u64)size - (2u << 20));
+                    else at = (at + (4u << 20) + ((seed >> 40) & 0xFFFFF)) % ((u64)size - (2u << 20));
+                    u64 got = 0;
+                    const u64 began = armGetSystemTick();
+                    if (R_FAILED(fsFileRead(file, (s64)at, piece, sizes[s], FsReadOption_None, &got)) || got != sizes[s]) bad++;
+                    const u64 us = armTicksToNs(armGetSystemTick() - began) / 1000;
+                    sum += us;
+                    if (us > most) most = us;
+                }
+                nx2_log("[readtest] %s (%u MB): 48 pieces of %u KB, %s: %u ms each on average, the slowest %u ms%s\n", f ? other : "the NUP file", (u64)size >> 20,
+                        sizes[s] >> 10, far ? "from all over the file" : "each a few MB after the last", sum / 48 / 1000, most / 1000, bad ? " (SOME COULD NOT BE READ)" : "");
+            }
+    }
+    if (two) fsFileClose(&second);
+}
+
+// Whole modules' bss (whole.c: nx2_map_modules runs after main.c adjusts the loader's stretch).
+static u64 modules_bss_need(void) {
+    u64 bss_need = 0;
+    for (unsigned k = 0; k < nx2_module_count; k++) {
+        const Nx2Image *im = &nx2_images[k];
+        if (!im->image) continue;
+        const u64 rw_end = (im->image_size + 0xFFFull) & ~0xFFFull;
+        const u64 bss_size = (nx2_modules[k].end > rw_end ? nx2_modules[k].end - rw_end : 0) + 0x1000ull;
+        bss_need += (bss_size + 0xFFFull) & ~0xFFFull;
+    }
+    return bss_need;
+}
+
+// How far the loader's own stretch of memory has to reach for this game, as an address (0: as far as it does now). main.c asks
+// once the game is open, and gives the game what is past it.
+u64 nx2_game_room_end(void) {
+    u64 all = 0, largest = 0;
+    u32 packed = 0;
+    for (u32 i = 0; i < rom_count; i++)
+        for (u32 k = 0; k < roms[i].nfiles; k++)
+            if (roms[i].files[k].kind == 1) {
+                packed++, all += roms[i].files[k].size;
+                if (roms[i].files[k].size > largest) largest = roms[i].files[k].size;
+            }
+    // The files unpacked as they are read: the room they are kept in, or the largest of them and 64 MB where that is more
+    // (the others are let go for it, but one being read meanwhile can't be), or all of them where that is less; and 16 MB over,
+    // for their being whole pages each. A game with none packed: 4 MB, for what isn't foreseen.
+    // (It was the room and the largest besides: with the loader's own part a guess of 1024 MB now, that kept 126 MB more from a
+    // game than the 384 MB there were before did.)
+    u64 cache = 4u << 20;
+    if (packed) {
+        if (nx2_game_apart_mb >= 1024) {
+            // A game that maps 1 GB+ of physical memory as it runs needs spare MB returned to the kernel, while keeping
+            // max(largest + 16 MB, 48 MB) of unpack room (unpack_one() LRU-evicts older entries cleanly).
+            u64 room = largest + (16u << 20);
+            if (room < (48u << 20)) room = 48u << 20;
+            if (room < unpacked_room) unpacked_room = room;
+            cache = room;
+        } else {
+            cache = unpacked_room > largest + (64u << 20) ? unpacked_room : largest + (64u << 20);
+        }
+        if (cache > all) cache = all;
+        cache += (nx2_game_apart_mb >= 1024 ? 8u : 16u) << 20;
+    }
+    return big_end_wanted(modules_bss_need() + cache);
+}
+
+u64 nx2_game_bss_room_end(void) {
+    return big_end_for_bss(modules_bss_need());
+}
+
+// NUP package metadata TLV helpers (menu/source/nup.cpp: facts are numbered from 0 or 1; NPDM begins with "META", NACP is first_fact + 1).
+int nx2_nup_meta_first_fact(const u8 *meta, u64 meta_size) {
+    for (u64 at = 0; at + 8 <= meta_size;) {
+        const u16 kind = (u16)((u16)meta[at] | (u16)meta[at + 1] << 8);
+        const u32 size = r32(meta + at + 4);
+        if ((u64)size > meta_size - (at + 8)) break;
+        if (size >= 4 && !memcmp(meta + at + 8, "META", 4)) return (int)kind;
+        at += 8 + (u64)size;
+    }
+    return -1;
+}
+
+int nx2_nup_meta_save_sizes(const u8 *meta, u64 meta_size, int first_fact, s64 *out_data, s64 *out_journal) {
+    if (first_fact < 0 || first_fact >= 0xFFFF) return 0;
+    const u16 nacp_kind = (u16)(first_fact + 1);
+    for (u64 at = 0; at + 8 <= meta_size;) {
+        const u16 kind = (u16)((u16)meta[at] | (u16)meta[at + 1] << 8);
+        const u32 size = r32(meta + at + 4);
+        if ((u64)size > meta_size - (at + 8)) break;
+        if (kind == nacp_kind && size >= 0x3090) {
+            // libounce NacpStruct: user_account_save_data_size at 0x3080, user_account_save_data_journal_size at 0x3088.
+            const s64 data = (s64)r64(meta + at + 8 + 0x3080);
+            const s64 journal = (s64)r64(meta + at + 8 + 0x3088);
+            if (data >= 0 && journal >= 0 && (data > 0 || journal > 0)) {
+                if (out_data) *out_data = data;
+                if (out_journal) *out_journal = journal;
+                return 1;
+            }
+        }
+        at += 8 + (u64)size;
+    }
+    return 0;
+}
+
+int nx2_nup_meta_startup_user_account(const u8 *meta, u64 meta_size, int first_fact, int *out_mode) {
+    if (first_fact < 0 || first_fact >= 0xFFFF) return 0;
+    const u16 nacp_kind = (u16)(first_fact + 1);
+    for (u64 at = 0; at + 8 <= meta_size;) {
+        const u16 kind = (u16)((u16)meta[at] | (u16)meta[at + 1] << 8);
+        const u32 size = r32(meta + at + 4);
+        if ((u64)size > meta_size - (at + 8)) break;
+        if (kind == nacp_kind && size > 0x3025) {
+            // libounce NacpStruct: startup_user_account at 0x3025 (0=None, 1=Required, 2=RequiredWithNetworkServiceAccountAvailable).
+            if (out_mode) *out_mode = (int)meta[at + 8 + 0x3025];
+            return 1;
+        }
+        at += 8 + (u64)size;
+    }
+    return 0;
+}
+
+// 0: the game of this NUP file is ready to be started: its modules unpacked, its files' image made, its folder there.
+int nx2_game_open(const char *path) {
+    if (nup_open(path)) return -1;
+    // the packages that make the game: its own, then its updates by their versions; and any add-on content (kind 2) by index and version
+    u32 layers[16], count = 0;
+    u32 aoc_pkgs[NX2_AOC_MAX * 2], aoc_pkg_count = 0;
+    u64 base_title = 0, update_title = 0;
+    u32 update_title_ver = 0;
+    for (u32 k = 0; k < nup.npackages; k++) {
+        const Package p = nup_package(k);
+        if (p.kind <= 1) {
+            if (count >= 16) continue;
+            u32 at = count++;
+            for (; at; at--) {  // (kept in order: the game first, an update after any of an earlier version)
+                const Package before = nup_package(layers[at - 1]);
+                if (before.kind < p.kind || (before.kind == p.kind && before.version <= p.version)) break;
+                layers[at] = layers[at - 1];
+            }
+            layers[at] = k;
+            if (!p.kind && !base_title && p.title) base_title = p.title;
+            else if (p.kind == 1 && p.title && (!update_title || p.version >= update_title_ver)) update_title = p.title, update_title_ver = p.version;
+        } else if (p.kind == 2) {
+            const u32 index = (u32)(p.title & 0xFFF);
+            if (!index) {
+                nx2_log("[game] package %u (add-on content, title %x): no add-on index, left out\n", (u64)k, p.title);
+                continue;
+            }
+            if (aoc_pkg_count >= NX2_AOC_MAX * 2) continue;
+            u32 at = aoc_pkg_count++;
+            for (; at; at--) {  // (kept in order: by add-on index, then by version)
+                const Package before = nup_package(aoc_pkgs[at - 1]);
+                const u32 before_idx = (u32)(before.title & 0xFFF);
+                if (before_idx < index || (before_idx == index && before.version <= p.version)) break;
+                aoc_pkgs[at] = aoc_pkgs[at - 1];
+            }
+            aoc_pkgs[at] = k;
+        }
+    }
+    if (!count) {
+        nx2_log("[game] no game in that NUP file (its %u packages are of other kinds)\n", (u64)nup.npackages);
+        return -1;
+    }
+
+    // the program: the newest package's that has one
+    s64 code = -1;
+    for (u32 k = 0; k < count; k++) {
+        const Package p = nup_package(layers[k]);
+        if (p.exefs != NONE && nup_find(p.exefs, "main") >= 0) code = k;
+    }
+    if (code < 0) {
+        nx2_log("[game] no program in that NUP file (a package with an exefs folder that has \"main\")\n");
+        return -1;
+    }
+    const Package with_code = nup_package(layers[code]);
+    u64 npdm_pid = 0;
+    int got_npdm = 0, bits32 = 0;
+    u32 sysres_bytes = 0;
+    {  // what its own description asks of the console (and its ProgramId if the NUP packages have title 0)
+        const s64 npdm = nup_find(with_code.exefs, "main.npdm");
+        u8 head[0x20];
+        int got_head = 0;
+        if (npdm >= 0) {
+            const NupFile f = nup_file((u64)npdm);
+            if (!f.codec && f.size >= sizeof head) {
+                if (!base_title && !update_title && f.size <= (1u << 20)) {
+                    u8 *raw = nx2_big_alloc(f.size, 0);
+                    if (raw && !nup_read(f.at, raw, f.size)) {
+                        memcpy(head, raw, sizeof head), got_head = 1;
+                        npdm_pid = nx2_npdm_program_id(raw, (size_t)f.size);
+                    }
+                    nx2_big_free(raw);
+                } else {
+                    got_head = !nup_read(f.at, head, sizeof head);
+                }
+            } else if (f.codec == 1 && f.size >= sizeof head && f.size <= (1u << 20) && f.kept && f.kept <= (1u << 20)) {
+                // (kept packed, as most are: it was skipped, and the log said every such game "was made for 0 MB". nx2-flow's
+                // pull request 14, by ptichalouf, whose finding and change this is. The figures are only said, in main.c.)
+                u8 *packed = nx2_big_alloc(f.kept, 0), *raw = nx2_big_alloc(f.size, 0);
+                if (packed && raw && !nup_read(f.at, packed, f.kept) && ZSTD_decompress(raw, f.size, packed, f.kept) == f.size) {
+                    memcpy(head, raw, sizeof head), got_head = 1;
+                    if (!base_title && !update_title) npdm_pid = nx2_npdm_program_id(raw, (size_t)f.size);
+                }
+                nx2_big_free(raw), nx2_big_free(packed);
+            } else if (f.codec == 2 && f.size >= sizeof head && f.size <= (1u << 20) && f.kept && f.kept <= (2u << 20)) {
+                u8 *scratch = nx2_big_alloc(NX2_LZ4B_MAX_BLOCK, 0), *raw = nx2_big_alloc(f.size, 0);
+                if (scratch && raw && !nx2_lz4b_read_whole(lz4b_nup_read, NULL, f.at, f.kept, raw, f.size, scratch)) {
+                    memcpy(head, raw, sizeof head), got_head = 1;
+                    if (!base_title && !update_title) npdm_pid = nx2_npdm_program_id(raw, (size_t)f.size);
+                }
+                nx2_big_free(raw), nx2_big_free(scratch);
+            }
+        }
+        if (got_head && !memcmp(head, "META", 4) && !(head[0x0C] & 1)) bits32 = head[0x0C] | 0x100;  // (said once its folder is known)
+        if (got_head && !memcmp(head, "META", 4)) {
+            got_npdm = 1;
+            nx2_log("[game] main.npdm: flags %x (64-bit code: %s; address space %u)\n", (u64)head[0x0C], head[0x0C] & 1 ? "yes" : "no", (u64)(head[0x0C] >> 1 & 7));
+            sysres_bytes = r32(head + 0x14);
+            nx2_game_remote_mb = r32(head + 0x10) >> 20, nx2_game_sysres_kb = sysres_bytes >> 10;
+            if (nx2_game_remote_mb > 4096) nx2_game_remote_mb = 0;
+            if (nx2_game_sysres_kb > (4096u << 10)) nx2_game_sysres_kb = 0;
+            const u32 stack_bytes = r32(head + 0x1C);
+            if (stack_bytes >= 0x4000 && stack_bytes <= (16u << 20))
+                nx2_game_stack_bytes = (stack_bytes + 0xFFFu) & ~0xFFFu;
+        }
+    }
+
+    const u64 title = nx2_resolve_title_id(base_title, update_title, npdm_pid);
+    nx2_game_title_id = title;
+    static const char hex[] = "0123456789abcdef";
+    for (int k = 0; k < 16; k++) nx2_game_id[k] = hex[title >> (60 - 4 * k) & 15];
+    nx2_game_id[16] = 0;
+    strcpy(home, "/nx2-flow/"), strcat(home, nx2_game_id);
+    mkdir("sdmc:/nx2-flow", 0777);
+    {
+        char dir[96];
+        snprintf(dir, sizeof dir, "sdmc:%s", home);
+        mkdir(dir, 0777);
+    }
+    if (aoc_pkg_count)
+        nx2_log("[game] %s: the game %s, of %u package(s) and %u add-on content package(s); its folder is sdmc:%s\n", path, nx2_game_id, (u64)count,
+                (u64)aoc_pkg_count, home);
+    else
+        nx2_log("[game] %s: the game %s, of %u package(s); its folder is sdmc:%s\n", path, nx2_game_id, (u64)count, home);
+    if (bits32) {
+        // (a 32-bit game: its modules are ARM32 code, with 32-bit dynamic entries and REL relocations. Read as 64-bit, its
+        //  tables were nonsense and the program ended in a data abort before the game's first line; 2026-12-13)
+        nx2_log("[game] THIS GAME IS 32-BIT (its main.npdm's flags: %x): the game loader runs 64-bit games only. Start it through "
+                "LayeredFS, in place of a title, from nx2-flow's menu\n", (u64)(bits32 & 0xFF));
+        return -1;
+    }
+
+    char patches_dir[96] = "";
+    {
+        char candidate[96];
+        struct stat st;
+        snprintf(candidate, sizeof candidate, "sdmc:%s/exefs_patches", home);
+        if (!stat(candidate, &st) && S_ISDIR(st.st_mode)) strcpy(patches_dir, candidate);
+    }
+    static const char *const order[] = {"main", "subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4", "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9", "sdk"};
+    {
+        char want[96];
+        snprintf(want, sizeof want, "sdmc:%s/compat", home);
+        FILE *c = fopen(want, "rb");
+        if (c) fclose(c), nx2_compat = 1;
+        // (an NSP of a Switch game's, title 0100...: the Switch 2's code for Switch games, as the console gives it to such a
+        // title; game.cfg compat=off leaves it out)
+        char no[8];
+        setting("compat", no, sizeof no);
+        if (!nx2_compat && nup.nsp && (title >> 56) == 0x01 && strcmp(no, "off")) {
+            nx2_compat = 1;
+            nx2_log("[game] a Switch game's NSP or unpacked folder (%016x): run with the Switch 2's code for Switch games\n", title);
+        }
+        if (nx2_compat && !strcmp(no, "off")) nx2_compat = 0, nx2_log("[game] game.cfg compat=off\n");
+    }
+    if (nx2_compat) {
+        char mb[16];
+        setting("compat_memory", mb, sizeof mb);
+        compat_block_mb = mb[0] ? (u32)strtoul(mb, NULL, 10) : 0;
+        nx2_compat_mb_was = nx2_compat_mb_want = (int)compat_block_mb;  // (the overlay's row)
+        // (0: as the memory allows, when compat1 is unpacked)
+        if (compat_block_mb > 4094) compat_block_mb = 4094;  // (the most a 32-bit "mov wN" of 64 KB steps says, and the block's size is kept in 32 bits)
+        if (compat_block_mb && compat_block_mb < 256) compat_block_mb = 256;
+        setting("memory", mb, sizeof mb);
+        compat_game_mb = mb[0] ? (u32)strtoul(mb, NULL, 10) : 0;
+        if (compat_game_mb < 1024 || compat_game_mb > 16384) compat_game_mb = 3285;  // (the Switch's, as nnCompatThin tells it)
+    }
+    for (u32 k = 0; k < sizeof order / sizeof *order; k++) {
+        const s64 file = nup_find(with_code.exefs, order[k]);
+        if (file < 0) continue;
+        if (nx2_module_count >= MODULES || module_load(nx2_module_count, order[k], (u64)file, patches_dir[0] ? patches_dir : NULL)) return -1;
+        nx2_module_count++;
+        if (k || !nx2_compat) continue;
+        // (after main, where the console's loader puts them: before the subsdks and the SDK, whose names they take over)
+        static const char *const compat[] = {"compat0", "compat1", "compat2"};
+        for (u32 j = 0; j < 3; j++) {
+            char path[96];
+            snprintf(path, sizeof path, "sdmc:/nx2-flow/compat/%s.nso.zst", compat[j]);
+            if (nx2_module_count >= MODULES || module_load_card(nx2_module_count, compat[j], path, NULL)) return -1;
+            nx2_module_count++;
+        }
+        nx2_log("[game] the Switch 2's code for Switch games is loaded after main (<folder>/compat)\n");
+    }
+    if (patches_dir[0]) nx2_patches_look(patches_dir);
+    nx2_whole = (int)nx2_module_count;
+    {  // (the loader service maps eight images for a program, this one's own among them: the modules that needn't be whole are
+        // made into one image when the game needs the room; merge.c. game.cfg's "modules": "whole" or "merge", to say which)
+        char wish[16];
+        setting("modules", wish, sizeof wish);
+        if (nx2_merge_plan(wish)) return -1;
+    }
+    {  // display version from the newest package's metadata/NACP (for IApplicationFunctions::GetDisplayVersion)
+        nx2_game_display_version[0] = 0;
+        for (u32 k = count; k > 0 && !nx2_game_display_version[0]; k--) {
+            const Package p = nup_package(layers[k - 1]);
+            if (!p.meta_size || p.meta_size > (8u << 20) || p.meta_at > nup.size || p.meta_size > nup.size - p.meta_at) continue;
+            u8 *meta = nx2_big_alloc(p.meta_size, 0);
+            if (meta && !nup_read(p.meta_at, meta, p.meta_size))
+                nx2_nup_meta_display_version(meta, p.meta_size, nx2_game_display_version);
+            nx2_big_free(meta);
+        }
+        if (nx2_game_display_version[0]) nx2_log("[game] display version from NUP: \"%s\"\n", nx2_game_display_version);
+        // (the version as nx2-relink's tools name it when a dump shows none, "update 2" from the newest package's number: a
+        // hook file made with them says that one, hook.c)
+        const u32 v = count ? nup_package(layers[count - 1]).version : 0;
+        if (v >> 16) snprintf(nx2_game_update_label, sizeof nx2_game_update_label, "update %u", v >> 16);
+        else nx2_game_update_label[0] = 0;
+    }
+    {  // user account save data size & StartupUserAccount from the newest package's control.nacp TLV
+        nx2_game_save_data_size = 0, nx2_game_save_journal_size = 0;
+        nx2_game_startup_user_account = -1;
+        int first_fact = -1, checked_newest = 0;
+        for (u32 k = count; k-- > 0 && first_fact < 0;) {
+            const Package p = nup_package(layers[k]);
+            if (!p.meta_size || p.meta_size > (8u << 20) || p.meta_at > nup.size || p.meta_size > nup.size - p.meta_at) continue;
+            u8 *block = nx2_big_alloc(p.meta_size, 0);
+            if (!block) continue;
+            if (!nup_read(p.meta_at, block, p.meta_size)) {
+                first_fact = nx2_nup_meta_first_fact(block, p.meta_size);
+                if (first_fact >= 0 && k == count - 1) {
+                    checked_newest = 1;
+                    nx2_nup_meta_save_sizes(block, p.meta_size, first_fact, &nx2_game_save_data_size, &nx2_game_save_journal_size);
+                    nx2_nup_meta_startup_user_account(block, p.meta_size, first_fact, &nx2_game_startup_user_account);
+                }
+            }
+            nx2_big_free(block);
+        }
+        if (first_fact < 0) first_fact = 0;
+        if ((!nx2_game_save_data_size && !nx2_game_save_journal_size) || nx2_game_startup_user_account < 0) {
+            const u32 start = checked_newest ? count - 1 : count;
+            for (u32 k = start; k-- > 0;) {
+                const Package p = nup_package(layers[k]);
+                if (!p.meta_size || p.meta_size > (8u << 20) || p.meta_at > nup.size || p.meta_size > nup.size - p.meta_at) continue;
+                u8 *block = nx2_big_alloc(p.meta_size, 0);
+                if (!block) continue;
+                if (!nup_read(p.meta_at, block, p.meta_size)) {
+                    if (!nx2_game_save_data_size && !nx2_game_save_journal_size)
+                        nx2_nup_meta_save_sizes(block, p.meta_size, first_fact, &nx2_game_save_data_size, &nx2_game_save_journal_size);
+                    if (nx2_game_startup_user_account < 0)
+                        nx2_nup_meta_startup_user_account(block, p.meta_size, first_fact, &nx2_game_startup_user_account);
+                }
+                nx2_big_free(block);
+                if ((nx2_game_save_data_size > 0 || nx2_game_save_journal_size > 0) && nx2_game_startup_user_account >= 0) break;
+            }
+        }
+        if (nx2_game_save_data_size > 0 || nx2_game_save_journal_size > 0 || nx2_game_startup_user_account >= 0)
+            nx2_log("[game] control.nacp: save data %u KB, journal %u KB, startup_user_account %d\n", (u64)nx2_game_save_data_size >> 10, (u64)nx2_game_save_journal_size >> 10, (s64)nx2_game_startup_user_account);
+    }
+
+    // the files: each package's over the ones before, then the user's own folder
+    {
+        u32 max_dirs = 1, max_files = 0;
+        for (u32 k = 0; k < count; k++) {
+            const Package p = nup_package(layers[k]);
+            if (p.romfs == NONE) continue;
+            u32 d = 1, f = 0;
+            nup_count(p.romfs, 0, &d, &f);
+            if (d > max_dirs) max_dirs = d;
+            if (f > max_files) max_files = f;
+        }
+        memset(&roms[0], 0, sizeof roms[0]);
+        if (rom_init(&roms[0], max_dirs, max_files)) return -1;
+    }
+    for (u32 k = 0; k < count; k++) {
+        const Package p = nup_package(layers[k]);
+        if (p.romfs == NONE) continue;
+        roms[0].replaced = roms[0].added = 0;
+        if (lay_nup(&roms[0], p.romfs, 0, 0)) {
+            nx2_log("[game] the files of package %u couldn't be listed (no memory, or a table that doesn't hold together)\n", (u64)layers[k]);
+            return -1;
+        }
+        nx2_log("[game] files: %u of %s (version %u)%s\n", (u64)(roms[0].replaced + roms[0].added), p.kind ? "an update" : "the game", (u64)p.version,
+                roms[0].replaced ? ", some in place of earlier ones" : "");
+    }
+    {  // (game.cfg cores=wide: a Switch game made for three cores given the Switch 2's six; svc.c. The overlay switches it too.)
+        char said[8];
+        u64 allowed = 0;
+        svcGetInfo(&allowed, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+        svcGetThreadId(&nx2_wide_main, CUR_THREAD_HANDLE);
+        nx2_wide_ok = nx2_compat && (allowed & 0x3f) == 0x3f;
+        setting("logwait", said, sizeof said);
+        nx2_log_behind = !strcmp(said, "off");
+        setting("cores", said, sizeof said);
+        if (!strcmp(said, "wide")) {
+            nx2_wide = nx2_wide_ok;
+            if (nx2_wide) nx2_log("[game] game.cfg cores=wide: the game's threads go to cores 1 to 5 too, its main thread (id %u) keeps core 0\n", nx2_wide_main);
+            else nx2_log("[game] game.cfg cores=wide: not for this game (%s; the process has cores %x)\n", nx2_compat ? "the cores aren't there" : "not a Switch game", allowed);
+        }
+    }
+    {  // (game.cfg's fps=on: the pictures a second at the screen's top left, nvnwatch.c)
+        // (and the overlay as a whole, game.cfg overlay=off: its menu, opened by its buttons, turns the counter on or off)
+        extern int nx2_fps_view, nx2_overlay, nx2_screen_full;
+        extern u8 *nx2_fps_storage;
+        char said[8];
+        // (on by default for a Switch game run with the compat code, which it was made and tried with; off for a Switch 2
+        // game's, whose own driver it hasn't been tried with and whose memory is tighter: game.cfg overlay=on turns it on)
+        setting("overlay", said, sizeof said);
+        nx2_overlay = !strcmp(said, "on") ? 1 : !strcmp(said, "off") ? 0 : nx2_compat;
+        if (nx2_overlay && !nx2_compat) nx2_log("[overlay] on for a Switch 2 game (game.cfg overlay=on): tried with few such games; it takes %u MB of the game's memory\n", (u64)(NX2_OVERLAY_POOL >> 20));
+        if (nx2_overlay) {  // (the buttons that open its menu: the game's own game.cfg overlay_keys, else the menu's, menu.cfg)
+            void nx2_overlay_keys(const char *text, const char *from);
+            char keys[200];
+            setting("overlay_keys", keys, sizeof keys);
+            const char *from = "game.cfg";
+            if (!keys[0]) {
+                from = "menu.cfg";
+                FILE *m = fopen("sdmc:/nx2-flow/menu.cfg", "r");
+                char line[256];
+                while (m && fgets(line, sizeof line, m))
+                    if (!strncmp(line, "overlay_keys=", 13)) {
+                        u64 n = strlen(line + 13);
+                        while (n && (line[12 + n] == '\n' || line[12 + n] == '\r' || line[12 + n] == ' ')) n--;
+                        if (n >= sizeof keys) n = sizeof keys - 1;
+                        memcpy(keys, line + 13, n), keys[n] = 0;
+                    }
+                if (m) fclose(m);
+            }
+            nx2_overlay_keys(keys, from);
+        }
+        setting("screen", said, sizeof said);  // (screen=full: a Switch game told of the screen as it is, 4K too; svc.c)
+        nx2_screen_full = !strcmp(said, "full");
+        setting("fps", said, sizeof said);
+        nx2_fps_view = !strcmp(said, "on");
+        {  // (game.cfg framerate=unlocked or 120: the menu's frame rate, from the start)
+            extern int fps_unlock;
+            char rate[16];
+            setting("framerate", rate, sizeof rate);
+            fps_unlock = !strcmp(rate, "120") ? 2 : !strcmp(rate, "unlocked") ? 1 : 0;
+            if (fps_unlock) nx2_log("[overlay] game.cfg says framerate=%s\n", rate);
+            // (mode=handheld or docked: what the game is told of the console's mode; vrr=on or off: the screen's variable refresh)
+            extern int nx2_mode_forced, nx2_vrr;
+            setting("mode", rate, sizeof rate);
+            nx2_mode_forced = !strcmp(rate, "docked") ? 2 : !strcmp(rate, "handheld") ? 1 : 0;
+            if (nx2_mode_forced) nx2_log("[overlay] game.cfg says mode=%s\n", rate);
+            setting("handheldboost", rate, sizeof rate);  // (the docked speeds in handheld, on a charger only: hhboost.c)
+            nx2_hhboost = !strcmp(rate, "on") || !strcmp(rate, "speeds");
+            if (nx2_hhboost) nx2_log("[nx2] game.cfg says handheldboost=%s\n", rate);
+            setting("vrr", rate, sizeof rate);
+            nx2_vrr = !strcmp(rate, "on") ? 1 : !strcmp(rate, "off") ? 2 : 0;
+            if (nx2_vrr) nx2_log("[overlay] game.cfg says vrr=%s\n", rate);
+            // (boost=always: the system's load boost all the time; show=cpu,gpu,ram,res,mode: what the panel at the top left shows
+            // besides the frame rate, any of them)
+            extern int nx2_boost, nx2_show;
+            setting("boost", rate, sizeof rate);
+            nx2_boost = !strcmp(rate, "always");
+            if (nx2_boost) nx2_log("[overlay] game.cfg says boost=%s\n", rate);
+            char shown[64];
+            setting("show", shown, sizeof shown);
+            static const char *const items[5] = {"cpu", "gpu", "ram", "res", "mode"};
+            for (int k = 0; k < 5; k++)
+                if (strstr(shown, items[k])) nx2_show |= 2 << k;
+            if (strstr(shown, "graphs")) nx2_show |= 64;
+            if (nx2_show) nx2_log("[overlay] game.cfg says show=%s\n", shown);
+            {  // (panel=fps, compact, full or graphs: the panel's mode; panelback=lines: a box under each line only)
+                extern int nx2_hud_back;
+                extern void nx2_hud_set_mode(int);
+                static const char *const panel_modes[4] = {"fps", "compact", "full", "graphs"};
+                setting("panel", rate, sizeof rate);
+                for (int k = 0; k < 4; k++)
+                    if (!strcmp(rate, panel_modes[k])) nx2_hud_set_mode(k), nx2_log("[overlay] game.cfg says panel=%s\n", rate);
+                setting("panelback", rate, sizeof rate);
+                if (!strcmp(rate, "lines")) nx2_hud_back = 1, nx2_log("[overlay] game.cfg says panelback=lines\n");
+                extern int nx2_hud_alpha;  // (opacity=75, 50 or 25: the panel see-through)
+                setting("opacity", rate, sizeof rate);
+                if (!strcmp(rate, "75") || !strcmp(rate, "50") || !strcmp(rate, "25"))
+                    nx2_hud_alpha = (rate[0] - '0') * 10 + rate[1] - '0', nx2_log("[overlay] game.cfg says opacity=%s\n", rate);
+            }
+            extern int nx2_renderres;  // (renderres=off: the size the 3D is drawn at isn't looked for)
+            setting("renderres", rate, sizeof rate);
+            if (!strcmp(rate, "off")) nx2_renderres = 0, nx2_log("[overlay] game.cfg says renderres=off\n");
+            extern int nx2_gputime;  // (gputime=off: the graphics processor's time for each frame isn't measured)
+            setting("gputime", rate, sizeof rate);
+            if (!strcmp(rate, "off")) nx2_gputime = 0, nx2_log("[overlay] game.cfg says gputime=off\n");
+        }
+        if (nx2_overlay) {  // (its pool of memory, whole pages, taken here: nvnwatch.c makes the overlay on a game's thread)
+            nx2_fps_storage = nx2_big_alloc(NX2_OVERLAY_POOL, 1);
+            if (!nx2_fps_storage) nx2_overlay = 0;
+            nx2_log("[overlay] %s%s\n", nx2_overlay ? "on (its buttons open its menu)" : "NO MEMORY for it: off",
+                    nx2_overlay && nx2_fps_view ? "; game.cfg says fps=on: the pictures a second are shown" : "");
+            if (nx2_overlay && nx2_compat) {  // (FSR's: game.cfg fsr=on, sharper, or "none", which leaves its memory to the game)
+                extern int nx2_fsr;
+                extern u8 *nx2_fsr_storage;
+                setting("fsr", said, sizeof said);
+                nx2_fsr = !strcmp(said, "on") ? 1 : !strcmp(said, "sharper") ? 2 : 0;
+                if (strcmp(said, "none")) nx2_fsr_storage = nx2_big_alloc(NX2_FSR_POOL, 1);
+                nx2_log("[fsr] %s%s\n", nx2_fsr_storage ? "its memory is taken" : "no memory for it: not available", nx2_fsr ? "; on from the start (game.cfg)" : "");
+            }
+            extern int nx2_panel;  // (panelshown=off: the panel hidden, what it shows kept)
+            setting("panelshown", said, sizeof said);
+            if (!strcmp(said, "off")) nx2_panel = 0, nx2_log("[overlay] game.cfg says panelshown=off\n");
+            nx2_keep_start();  // (what is changed in the overlay is written in game.cfg)
+        } else nx2_log("[overlay] off (game.cfg: overlay=off)\n");
+    }
+    setting("modset", modset, sizeof modset);
+    {
+        // (one set, modset, or mods/ when it names none; or the mods checked one by one, modson: folders of modsets/ with a | between
+        // them, laid one after the other, so that a later one's file is the one used when two have it)
+        char folder[FS_MAX_PATH], said[8];
+        static char several[1024];
+        setting("modson", several, sizeof several);
+        setting("mods", said, sizeof said);
+        const int mods_off = !strcmp(said, "off");
+        setting("hooks", said, sizeof said);
+        // (the code of the mods, hook.c: the set's Code/ folder, unless game.cfg says mods=off or hooks=off)
+        const int code_on = !mods_off && strcmp(said, "off");
+        nx2_mods_codes = 0;
+        roms[0].replaced = roms[0].added = 0;
+        if (mods_off) nx2_log("[mods] game.cfg says mods=off: the game's own files alone, and no code of a mod\n");
+        else if (!strcmp(said, "off")) nx2_log("[mods] game.cfg says hooks=off: no code of a mod is loaded\n");
+        for (char *next = several, *name = modset; !mods_off && name;) {
+            if (several[0]) {
+                name = next, next = strchr(name, '|');
+                if (next) *next++ = 0;
+            }
+            if (name[0] && !strchr(name, '/') && !strstr(name, "..")) snprintf(folder, sizeof folder, "%s/modsets/%s", home, name);
+            else if (!several[0]) snprintf(folder, sizeof folder, "%s/mods", home);
+            else folder[0] = 0;
+            if (folder[0]) {
+                if (code_on && nx2_mods_codes < NX2_MODS_MAX) snprintf(nx2_mods_code[nx2_mods_codes++], sizeof nx2_mods_code[0], "sdmc:%s/Code", folder);
+                FsFileSystem *const sd = fsdevGetDeviceFileSystem("sdmc");
+                static char with[FS_MAX_PATH];
+                memset(with, 0, sizeof with);
+                FsDirEntryType kind;
+                if (snprintf(with, sizeof with, "%s/romfs", folder) < (int)sizeof with && R_SUCCEEDED(fsFsGetEntryType(sd, with, &kind)) && kind == FsDirEntryType_Dir)
+                    strcpy(folder, with);
+                const u32 replaced = roms[0].replaced, added = roms[0].added;
+                if (!lay_card(&roms[0], sd, folder, 0, 0))
+                    nx2_log("[mods] sdmc:%s: %u files laid over the game's own, %u more that the game hasn't\n", folder, (u64)(roms[0].replaced - replaced),
+                            (u64)(roms[0].added - added));
+                else nx2_log("[mods] sdmc:%s isn't there\n", folder);
+            }
+            if (!several[0] || !next) break;
+        }
+    }
+    if (rom_build(&roms[0])) {
+        nx2_log("[game] the image of the game's %u files couldn't be made (no memory for its tables)\n", (u64)roms[0].nfiles);
+        return -1;
+    }
+    rom_count = 1;
+    nx2_log("[game] the game's files: %u in %u folders, %u MB as one image (its tables: %u KB, made here)\n", (u64)roms[0].nfiles, (u64)roms[0].ndirs,
+            roms[0].size >> 20, roms[0].tables_size >> 10);
+
+    // add-on content (kind 2): one virtual RomFS image per distinct add-on index, with later versions laid over earlier ones
+    // (nx2-flow's pull request 13, by ptichalouf, whose work the add-on content from the NUP file is: the images here, their
+    // files in the unpacking above by image and file, and rom.c's giving them to the SDK.)
+    // (game.cfg's "dlc": "off" leaves it out, for a game that ran before it was given its add-on content and doesn't with it.)
+    {
+        char dlc[16];
+        setting("dlc", dlc, sizeof dlc);
+        if (aoc_pkg_count && !strcmp(dlc, "off")) {
+            nx2_log("[game] the %u add-on content package(s) of the NUP file are left out: game.cfg says dlc=off\n", (u64)aoc_pkg_count);
+            aoc_pkg_count = 0;
+        }
+    }
+    // The language the game is told to use when it asks (IApplicationFunctions::GetDesiredLanguage, svc.c): a console language
+    // code such as it, es, es-419, zh-Hans. game.cfg's "language" first (system: no word of ours, the host's own answer stands),
+    // and when the game's has none, menu.cfg's, the menu's Settings row Game language. Neither: the host's own answer stands.
+    {
+        static const char *const codes[] = {"ja", "en-US", "fr", "de", "it", "es", "zh-CN", "ko", "nl", "pt", "ru", "zh-TW",
+                                            "en-GB", "fr-CA", "es-419", "zh-Hans", "zh-Hant", "pt-BR"};
+        char lang[16];
+        const char *from = "game.cfg";
+        setting("language", lang, sizeof lang);
+        if (!lang[0]) {
+            setting_in("sdmc:/nx2-flow/menu.cfg", "language", lang, sizeof lang);
+            from = "menu.cfg";
+        }
+        nx2_game_language[0] = 0;
+        if (lang[0] && strcmp(lang, "system")) {
+            int known = 0;
+            for (u32 k = 0; k < sizeof codes / sizeof *codes; k++)
+                if (!strcmp(lang, codes[k])) known = 1;
+            if (known) {
+                strcpy(nx2_game_language, lang);
+                nx2_log("[game] %s: the game is told to use the language \"%s\"\n", from, nx2_game_language);
+            } else {
+                nx2_log("[game] %s says language=%s, which is not a console language code (ja en-US en-GB fr fr-CA de it es es-419 nl pt pt-BR ru ko zh-Hans zh-Hant zh-CN zh-TW): left alone\n", from, lang);
+            }
+        }
+    }
+    for (u32 k = 0; k < aoc_pkg_count;) {
+        const Package first = nup_package(aoc_pkgs[k]);
+        const u32 index = (u32)(first.title & 0xFFF);
+        u32 end = k + 1;
+        while (end < aoc_pkg_count && (u32)(nup_package(aoc_pkgs[end]).title & 0xFFF) == index) end++;
+        if (rom_count >= NX2_ROM_IMAGES) {
+            nx2_log("[game] add-on content %u (%x): too many add-ons (%u at most), left out\n", (u64)index, first.title, (u64)NX2_AOC_MAX);
+            k = end;
+            continue;
+        }
+        u32 max_dirs = 1, max_files = 0;
+        for (u32 j = k; j < end; j++) {
+            const Package p = nup_package(aoc_pkgs[j]);
+            if (p.romfs == NONE) continue;
+            u32 d = 1, f = 0;
+            nup_count(p.romfs, 0, &d, &f);
+            if (d > max_dirs) max_dirs = d;
+            if (f > max_files) max_files = f;
+        }
+        Rom *r = &roms[rom_count];
+        memset(r, 0, sizeof *r);
+        r->index = index, r->title = first.title;
+        if (rom_init(r, max_dirs, max_files)) {
+            nx2_log("[game] add-on content %u (%x): no memory for its tables\n", (u64)index, first.title);
+            return -1;
+        }
+        for (u32 j = k; j < end; j++) {
+            const Package p = nup_package(aoc_pkgs[j]);
+            if (p.romfs == NONE) continue;
+            if (lay_nup(r, p.romfs, 0, 0)) {
+                nx2_log("[game] add-on content %u (package %u): its files couldn't be listed\n", (u64)index, (u64)aoc_pkgs[j]);
+                return -1;
+            }
+        }
+        if (rom_build(r)) {
+            nx2_log("[game] add-on content %u (%x): the image of its %u files couldn't be made (no memory for its tables)\n", (u64)index, first.title,
+                    (u64)r->nfiles);
+            return -1;
+        }
+        nx2_log("[game] add-on content %u (%x): %u files in %u folders, %u MB as one image (its tables: %u KB, made here)\n", (u64)r->index, r->title,
+                (u64)r->nfiles, (u64)r->ndirs, r->size >> 20, r->tables_size >> 10);
+        rom_count++;
+        k = end;
+    }
+
+    {  // (files kept packed: zstd unpacker thread and streaming LZ4B block cache, across the game and its add-ons)
+        u32 packed = 0, lz4b_files = 0;
+        for (u32 i = 0; i < rom_count; i++)
+            for (u32 k = 0; k < roms[i].nfiles; k++) {
+                if (roms[i].files[k].kind == 1) packed++;
+                else if (roms[i].files[k].kind == 3) lz4b_files++;
+            }
+        for (int k = 0; k < UNPACKED; k++) unpacked[k].rom = 0, unpacked[k].file = NONE;
+        if (packed && R_SUCCEEDED(threadCreate(&unpacker, unpacker_main, NULL, NULL, 0x40000, 0x2C, -2)) && R_SUCCEEDED(threadStart(&unpacker))) unpacker_up = 1;
+        if (packed) nx2_log("[game] %u of them are kept packed in the NUP file: each is unpacked whole when it is first read%s\n", (u64)packed,
+                            unpacker_up ? "" : " (the thread for it couldn't be started: they can't be read)");
+        if (lz4b_files) {
+            const u64 pool_sz = nx2_lz4b_pool_size();
+            u8 *pool = nx2_big_alloc(pool_sz, 1);
+            if (!pool) {
+                nx2_log("[game] %u LZ4B block-compressed files in NUP, but no memory for %u KB streaming cache\n", (u64)lz4b_files, pool_sz >> 10);
+                return -1;
+            }
+            nx2_lz4b_init(&lz4b_cache, pool, lz4b_nup_read, NULL);
+            nx2_log("[game] %u of them are kept block-compressed (LZ4B): streaming with %u KB cache\n", (u64)lz4b_files, pool_sz >> 10);
+        }
+    }
+    heaps_read();
+    for (u32 i = 0; i < rom_count; i++) rom_trim(&roms[i]);
+    {  // game.cfg's "save": which of the game's slots of saved data is in use (each a folder of its own; "save" when none is named)
+        char slot[64];
+        setting("save", slot, sizeof slot);
+        int plain = slot[0] && strcmp(slot, "default") && !strstr(slot, "..");
+        for (const char *c = slot; *c; c++) plain = plain && *c != '/' && *c != '\\' && *c != ':';
+        if (plain) {
+            char dir[160];
+            snprintf(dir, sizeof dir, "sdmc:%s/saves", home);
+            mkdir(dir, 0777);
+            snprintf(save, sizeof save, "saves/%s", slot);
+            nx2_log("[game] game.cfg: the saved data in use is the slot \"%s\" (sdmc:%s/%s)\n", slot, home, save);
+        }
+    }
+    {  // game.cfg's "memory": what the game is told of, in place of what the loader would decide
+        char memory[16];
+        setting("memory", memory, sizeof memory);
+        const u32 mb = (u32)strtoul(memory, NULL, 10);
+        if (mb >= 2048 && mb <= 12288) {
+            // (Told as it is, even past what the console has: a game that only checks the figure at its start, as one Switch 2
+            // Edition does, wanting 8895 MB where 8538 were there, starts so. One that then uses all of it can still run out.)
+            nx2_game_mb = mb, nx2_game_room_mb = 64, nx2_game_fixed_mb = 0, nx2_game_cfg_mb = mb, nx2_told_from = 1;
+            nx2_log("[game] game.cfg: the game is told of %u MB\n", (u64)mb);
+        } else if (got_npdm && !nx2_game_sysres_kb && !sysres_bytes && !nx2_game_apart_mb) {
+            // A game whose main.npdm asks for 0 MB of system resource cannot call MapPhysicalMemory outside its heap on the
+            // console, so keeping 400 MB of slack outside its heap only starves it (e.g. OOM at startup when it sizes its
+            // allocator by what is free). Give it all free heap but 32 MB (64 until 2026-12-14: one game needs 8.9 GB in all) unless HeapDef.byml or game.cfg decided.
+            nx2_game_mb = 8992, nx2_game_room_mb = 32;
+            nx2_log("[game] main.npdm asks for 0 MB system resource: giving the game all free heap (slack 32 MB)\n");
+        }
+    }
+    {  // game.cfg's "memory_learn": on, a start that stands still with no picture leaves more for the next (loader.c)
+        char learn[8];
+        setting("memory_learn", learn, sizeof learn);
+        nx2_told_learn = !strcmp(learn, "on");
+    }
+    if (!nx2_game_cfg_mb && nx2_told_learn) {  // (<folder>/told-learned: what an earlier start, which stood still with less, left for this one)
+        FILE *l = fopen(NX2_F("told-learned"), "rb");
+        unsigned mb = 0;
+        if (l) {
+            if (fscanf(l, "mb=%u", &mb) != 1) mb = 0;
+            fclose(l);
+        }
+        if (mb >= 2048 && mb <= 12288) {
+            nx2_game_mb = mb, nx2_game_room_mb = 64, nx2_game_fixed_mb = 0, nx2_game_cfg_mb = mb, nx2_told_from = 2;
+            nx2_log("[game] told-learned: the game is told of %u MB (an earlier start stood still with less; the menu's X forgets it)\n", (u64)mb);
+        }
+    }
+    room_said("with the game's modules and the table of its files in it");
+    read_test();
+    return 0;
+}
+#endif

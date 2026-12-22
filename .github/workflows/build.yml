@@ -39,6 +39,10 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude tests/test_frame_acquire.cpp -o build/frame-acquire-test
           build/frame-acquire-test
           python3 tools/prepare_flow.py
+          python3 tools/prepare_flow_sw1.py
+          gcc -O2 -Wall -Wextra -Werror -DNL_COMPAT_NO_ZSTD_COMPRESS -Ithird_party/zstd -Ibuild/flow-sw1/menu/source -c build/flow-sw1/menu/source/compat_core.c -o build/compat_core.o
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude -Ithird_party/zstd -Ibuild/flow-sw1/menu/source src/sw1_compat.cpp tests/test_sw1_compat.cpp build/compat_core.o build/zstd.o -o build/sw1-compat-test
+          build/sw1-compat-test "$(mktemp -d)"
           g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Iinclude tests/test_priority_lock.cpp -o build/priority-lock-test
           build/priority-lock-test
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -Itests/mock -Iinclude src/input.cpp src/native_input.cpp tests/native_backend_probe.cpp -o build/native-backend

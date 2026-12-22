@@ -1,0 +1,833 @@
+// nx2-recomp: the port's own start. The game's modules are in this program already (tools/relink.py); this sets the log up, gives the
+// game a heap, does the loader's work and hands over to the game, for good: the main thread is the game's from then on.
+#include <switch.h>
+
+#include <malloc.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "nx2.h"
+#include "preselected.h"
+#include "remote.h"
+
+// Capture a valid host AccountUid before handing off to the game so svc.c can synthesize
+// LaunchParameterKind_PreselectedUser if am returns 0x480 (already consumed or donor title
+// started without StartupUserAccount). Always closes any temporary host acc:u0 session.
+static void nx2_preselected_capture(void) {
+#ifdef NX2_LOADER
+    if (nx2_game_startup_user_account == 0) {
+        // Games with StartupUserAccount=0 in control.nacp expect
+        // PopLaunchParameter(PreselectedUser) to return 0x480 (NotAvailable) so TryOpenPreselectedUser
+        // returns false and the game's own ShowUserSelector + OpenUser flow runs cleanly without
+        // hitting 0xca7c (ResultUserAlreadyOpened). Drain any donor-title preselected user first.
+        if (R_SUCCEEDED(accountInitialize(AccountServiceType_Application))) {
+            AccountUid dummy = {0};
+            accountGetPreselectedUser(&dummy);
+            accountExit();
+        }
+        nx2_log("[applet] control.nacp has StartupUserAccount=0: preselected user synthesis disabled\n");
+        return;
+    }
+#endif
+    AccountUid uid = {0};
+    const char *how = NULL;
+    const AccountUid *env_uid = envGetUserIdStorage();
+    if (env_uid && accountUidIsValid(env_uid)) {
+        uid = *env_uid;
+        how = "envGetUserIdStorage";
+    } else {
+        const Result rc = accountInitialize(AccountServiceType_Application);
+        if (R_SUCCEEDED(rc)) {
+            if (R_SUCCEEDED(accountGetPreselectedUser(&uid)) && accountUidIsValid(&uid)) {
+                how = "accountGetPreselectedUser";
+            } else {
+                AccountUid users[ACC_USER_LIST_SIZE];
+                s32 got = 0;
+                if (R_SUCCEEDED(accountListAllUsers(users, ACC_USER_LIST_SIZE, &got)) && got > 0 && accountUidIsValid(&users[0])) {
+                    uid = users[0];
+                    how = "accountListAllUsers";
+                }
+            }
+            accountExit();
+        } else {
+            nx2_log("[applet] host accountInitialize failed (%x): no fallback preselected user\n", (u64)rc);
+        }
+    }
+    if (accountUidIsValid(&uid)) {
+        nx2_preselected_set(uid.uid[0], uid.uid[1]);
+        // (which user is not said: a log is what a report of a game that doesn't run is sent with, and the number is the user's own)
+        nx2_log("[applet] preselected user captured via %s\n", how);
+    } else {
+        nx2_log("[applet] no preselected user available on host\n");
+    }
+}
+
+// The host library's heap is the memory the homebrew loader hands over, nearly all a game may have. The game's own heap is taken off
+// its top before the C library has any of it: asked of malloc afterwards, a block of 2 GB or more was refused on a Switch with
+// 2.9 GB free (1792 MB was the most given; log, 2026-11-22), and a game needs 1.92 GB in one piece.
+static u8 *early_block;
+static u64 early_size, early_all;
+// (a Switch 2 game's: the part of the heap given back to the kernel, below)
+static u64 heap_was, heap_given, heap_at, heap_host;
+static u32 heap_given_rc;
+u64 nx2_heap_given_now(void) { return heap_given; }  // (game.c, as the compat code is unpacked: what is given back so far)
+#ifdef NX2_LOADER
+static int vam_auto;  // the host has no system resource and the game was made for one: the pool of vam.c, unasked
+static u64 loader_room;  // (the game loader's room for a game's modules and unpacked files, below)
+static int loader_room_manual;  // 1 when "room=<MB>" was passed explicitly by the user/menu
+#endif
+#ifdef NX2_LOADER
+static u64 low_at, low_size, *low_marked;
+// The homebrew loader keeps the first 64 MB of the heap for itself and puts a program after them; it writes one page of them and no
+// more (looked at on the console, 2026-12-14). The library's allocator of this program, 64 MB, goes there when they are so, past
+// their first megabyte, and what it had of its own is the game's: one Switch 2 game asks for 8.9 GB at its start and ended for
+// want of 40 MB. Anything else found there (another loader's): left alone. What a run of this program before this one in the same
+// process left there (it went back to the homebrew menu) is known by a mark, and cleared.
+static void low_room(u64 base, u64 before) {
+    MemoryInfo mi;
+    u32 pi;
+    if (R_FAILED(svcQueryMemory(&mi, &pi, base)) || mi.addr != base || (mi.type & 0xFF) != MemType_Heap || mi.perm != Perm_Rw || mi.attr ||
+        mi.size < (64ull << 20) || base + mi.size > before)
+        return;
+    const u64 at = base + (1ull << 20), size = (63ull << 20);
+    static const u64 mark[2] = {0x2d776f6c2d32786eull, 0x3130306b72616d2dull};  // ("nx2-low-mark0001")
+    u64 *const said = (u64 *)(at - sizeof mark);
+    if (said[0] == mark[0] && said[1] == mark[1]) memset((void *)at, 0, size);
+    else
+        for (const u64 *w = (const u64 *)at; w < (const u64 *)(at + size); w += 8)
+            if (w[0] | w[1] | w[4]) return;
+    low_marked = said;
+    low_at = at, low_size = size;
+}
+#endif
+void __libnx_initheap(void) {
+    extern char *fake_heap_start, *fake_heap_end;
+    u8 *addr = NULL;
+    u64 size = 0;
+    if (envHasHeapOverride()) {
+        addr = envGetHeapOverrideAddr(), size = envGetHeapOverrideSize();
+    } else {
+        u64 total = 0, used = 0;
+        svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+        svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+        if (total > used + 0x200000) size = (total - used - 0x200000) & ~0x1FFFFFull;
+        if (!size) size = 0x2000000 * 16;
+        if (R_FAILED(svcSetHeapSize((void **)&addr, size))) addr = NULL, size = 0;
+    }
+    early_all = size;
+#ifdef NX2_GAME_MB
+    // A Switch 2 game's SDK takes memory of its own from the kernel as it runs (MapPhysicalMemory, which gives what the process
+    // has not yet taken), and the loader this is started by has taken all there is for the heap it hands over: 4 MB were left,
+    // A game asked for 5 at its start, was refused (10801) and ended itself; with 256 MB given back to the
+    // kernel it went on to ask for all the memory it had been told of that same way, 7748 MB in one piece, where a game asks for its own as a heap (SetHeapSize) and for 4 KB that way (logs, 2026-11-25). A game's memory is its SDK's to
+    // take either way, so none is set aside here: the heap is made as small as the host's own part, 256 MB, before anything is
+    // put in it, and the rest is the kernel's again, to give the game as it asks (svc.c: its SetHeapSize makes the kernel's heap
+    // larger, after the host's part; its MapPhysicalMemory is the kernel's own).
+    {
+        // (128 MB, where it was 256: what the port takes of its own heap while a game runs is a few MB, and its table of a mods
+        // folder's files; the other half is the game's now, which a game that maps memory as it runs was short of)
+#ifdef NX2_LOADER
+        // (In loader mode, large module images, module BSS, RomFS tables and unpacked files all live in nx2_big_at;
+        // 64 MB for mimalloc leaves ~25-35 MB spare for libounce/stdio while returning 64 MB vs upstream 128 MB to the kernel pool.)
+        u64 host = 64ull << 20;
+#else
+        u64 host = 128ull << 20;
+#endif
+        // (with the modules kept whole, whole.c, each one's image and bss are put together in the host's heap before the loader
+        // service maps them: that much more is the host's. A game's seven are 190 MB, and with 256 MB in all the sixth had
+        // none; log, 2026-11-25.)
+        for (unsigned k = 0; nx2_whole && k < nx2_module_count; k++)
+            if (nx2_images[k].image) host += (nx2_modules[k].end + 0x2FFFFF) & ~0x1FFFFFull;
+#ifdef NX2_LOADER
+        // (The game loader doesn't know its game yet, nor how large the game's modules are: they are read from the NUP file
+        // once the program is up, game.c. Room is kept for them, for the table of the game's files, and for the files that are
+        // unpacked as they are read: 1024 MB, or what "room=<MB>" says where the program was started with that.)
+        // (It was 384 MB, and a game of five modules with a film of 162 MB kept packed had no place to unpack it: reports,
+        // nx2-flow's issues 3 and 8. What a game turns out not to need of the room is given back once the game is opened,
+        // main() below, so a large guess costs the game nothing.)
+        // (The menu writes the word in quotes, "room=768", and only a space was taken before it: the figure set in the menu
+        // was never read. nx2-flow's pull request 10, whose finding and change this is, as is the heap's test below.)
+        {
+            u64 room = 1024;
+            const char *said = envGetArgv();
+            for (const char *c = said; c && *c; c++)
+                if (c[0] == 'r' && c[1] == 'o' && c[2] == 'o' && c[3] == 'm' && c[4] == '=' && (c == said || c[-1] == ' ' || c[-1] == '"')) {
+                    u64 mb = 0;
+                    const char *d = c + 5;
+                    for (; *d >= '0' && *d <= '9'; d++) mb = mb * 10 + (u64)(*d - '0');
+                    if ((!*d || *d == ' ' || *d == '"') && mb >= 128 && mb <= 4096) room = mb, loader_room_manual = 1;
+                }
+            host += room << 20;
+            loader_room = room << 20;
+        }
+#endif
+        u64 base = 0, end = 0;
+#ifdef NX2_LOADER  // (the loader's part is large while its game is unknown: twice it is enough to go on, as the test below has it)
+        const u64 enough = 2 * host;
+#else
+        const u64 enough = 4 * host;
+#endif
+        if (addr && size > enough && R_SUCCEEDED(svcGetInfo(&base, InfoType_HeapRegionAddress, CUR_PROCESS_HANDLE, 0))) {
+            for (end = base;;) {  // where the heap ends now
+                MemoryInfo mi;
+                u32 pi;
+                if (R_FAILED(svcQueryMemory(&mi, &pi, end)) || (mi.type & 0xFF) != MemType_Heap) break;
+                end = mi.addr + mi.size;
+            }
+#ifdef NX2_LOADER
+            low_room(base, (u64)addr);
+            if (low_size) host -= 62ull << 20;  // (2 MB are left over: what the rounding of the two ends takes)
+#endif
+            const u64 new_size = ((u64)addr + host - base + 0x1FFFFF) & ~0x1FFFFFull, new_end = base + new_size;
+            if ((u64)addr >= base && end > new_end + host && (u64)addr + size <= end) {
+                void *at = NULL;
+                heap_was = end - base;
+                heap_given_rc = svcSetHeapSize(&at, new_size);
+                if (R_SUCCEEDED(heap_given_rc)) {
+                    heap_given = end - new_end, heap_at = base, heap_host = new_size;
+                    size = new_end - (u64)addr;
+                }
+            }
+#ifdef NX2_LOADER
+            if (!heap_given) low_at = low_size = 0;
+#endif
+        }
+    }
+#endif
+    // The host's own (the log, the table of symbols, two threads' stacks) is a few MB, and it keeps 12: a game
+    // stops at its start, in a loop of one instruction, unless its heap is over 3136 MB (main+5499f4; log, 2026-11-22), and the
+    // loader hands over 3153.
+    // (12 was still too much: with 3140 MB the last of the game's four heaps, which are 3136 MB together, had a null; crash report,
+    // 2026-11-22. The table of symbols is 1 MB of the 4.)
+#ifdef __SWITCH2__
+    // A Switch 2 hands over some 9 GB. The game has what a Switch would give it, 3200 MB, and no more (its sums were made for that
+    // much); the rest is the host's, whose OpenGL the game draws with.
+    // (A Switch 2 game's own asks for far more: a game's heaps are some 7.5 GB together, its HeapDef file says, and it
+    // ended itself at its start with 3200 MB; log, 2026-11-24. Such a port is built with the size, tools/build.py --heap, and the
+    // host keeps less: the game's graphics are its own SDK's.)
+#ifdef NX2_GAME_MB
+    // (with the heap made the host's part alone, above, all that is left here is the host's: no block for the game)
+    const u64 keep = heap_given ? size : 512ull << 20, most = (u64)NX2_GAME_MB << 20;
+#else
+    const u64 keep = 1024ull << 20, most = 3200ull << 20;
+#endif
+    u64 game = size > keep ? (size - keep) & ~0x1FFFFFull : 0;
+    if (game > most) game = most;
+#else
+    const u64 keep = 4ull << 20;
+    u64 game = size > keep ? (size - keep) & ~0x1FFFFFull : 0;
+#endif
+    u8 *top = (u8 *)(((u64)addr + size) & ~0x1FFFFFull);
+    if (game >= (256ull << 20) && top - game >= addr + keep / 2) {
+        early_block = top - game, early_size = game;
+        size = (u64)(early_block - addr);
+    }
+#ifdef NX2_LOADER
+    // (The game loader's room is not the allocator's to give: a game's modules and its unpacked files are large pieces, which
+    // the library's allocator serves badly. The top of the host's part, as much as the room is, is game.c's own to give out.)
+    if (low_size && size >= loader_room) {
+        nx2_big_at = (u8 *)(((u64)addr + 0xFFF) & ~0xFFFull);
+        nx2_big_size = ((u64)addr + size - (u64)nx2_big_at) & ~0xFFFull;
+        fake_heap_start = (char *)low_at, fake_heap_end = (char *)low_at + low_size;
+        low_marked[0] = 0x2d776f6c2d32786eull, low_marked[1] = 0x3130306b72616d2dull;
+        return;
+    }
+    if (loader_room && size >= loader_room + (64ull << 20)) {
+        nx2_big_size = loader_room & ~0xFFFull;
+        nx2_big_at = (u8 *)(((u64)addr + size - nx2_big_size) & ~0xFFFull);
+        size = (u64)(nx2_big_at - addr);
+    }
+#endif
+    fake_heap_start = (char *)addr, fake_heap_end = (char *)addr + size;
+}
+
+// Before this program goes back to the loader that started it (not when the system closes it): the loader hands the next program
+// the heap as it was, so the part given back to the kernel is asked for again. If it can't be had, the process is ended here: a
+// program started on a heap with its top missing would end worse.
+static void heap_back(void) {
+    if (!heap_given) return;
+    void *at = NULL;
+    const Result rc = svcSetHeapSize(&at, heap_was);
+    nx2_log("[nx2] the %u MB of the heap given back to the kernel are taken again: %x\n", heap_given >> 20, (u64)rc);
+    nx2_log_flush();
+    if (R_FAILED(rc)) nx2_exit();
+    heap_given = 0;
+}
+
+#ifndef NX2_VERSION
+#define NX2_VERSION "dev"
+#endif
+
+int main(int argc, char **argv) {
+    (void)argc, (void)argv;
+#ifdef NX2_LOADER
+    // The game: the NUP file named as the program was started (nx2-flow's menu does that: docs/layout.md), read before
+    // anything else, since the log's own folder is the game's. "menu=<program>" is what to start again when the game is closed.
+    // "by=<name and version>" is the menu that started it, for the log.
+    const char *menu = NULL, *by = NULL;
+    // (a game on a USB drive or a PC, "usb:/<folder>" or "net:/<folder>": "pc=<address:port>", the drive's read form
+    // "usb_urb=<bytes>" and "usb_urbs=<count>" as the menu measured it, and "home=<its folder on the card>": remote.c)
+    const char *pc = NULL, *home = NULL;
+    u32 usb_urb = 0, usb_urbs = 0;
+    for (int k = 2; k < argc; k++) {
+        if (!strncmp(argv[k], "menu=", 5)) menu = argv[k] + 5;
+        if (!strncmp(argv[k], "by=", 3)) by = argv[k] + 3;
+        if (!strncmp(argv[k], "pc=", 3)) pc = argv[k] + 3;
+        if (!strncmp(argv[k], "home=", 5)) home = argv[k] + 5;
+        if (!strncmp(argv[k], "usb_urb=", 8)) usb_urb = (u32)strtoul(argv[k] + 8, NULL, 0);
+        if (!strncmp(argv[k], "usb_urbs=", 9)) usb_urbs = (u32)strtoul(argv[k] + 9, NULL, 0);
+    }
+    nx2_remote_setup(pc, usb_urb, usb_urbs, home);
+    // (started with no file named, as from the homebrew menu itself: the one sdmc:/nx2-flow/next.txt names, if that is there)
+    static char named[512];
+    if (argc < 2) {
+        FILE *next = fopen("sdmc:/nx2-flow/next.txt", "r");
+        if (next) {
+            if (fgets(named, sizeof named, next)) {
+                size_t n = strlen(named);
+                while (n && (named[n - 1] == 10 || named[n - 1] == 13 || named[n - 1] == ' ')) named[--n] = 0;
+            }
+            // (a second line, "pc=<address>": where a "net:/..." game is read from)
+            static char from[80];
+            if (fgets(from, sizeof from, next) && !strncmp(from, "pc=", 3)) {
+                from[strcspn(from, "\r\n")] = 0;
+                nx2_remote_setup(from + 3, 0, 0, NULL);
+            }
+            fclose(next);
+        }
+    }
+    const char *which = argc >= 2 ? argv[1] : named[0] ? named : NULL;
+    const int opened = which ? nx2_game_open(which) : -2;
+    // If the game's main.npdm requests a larger main thread stack than the loader's (e.g. 2 MB vs hbloader's ~1 MB),
+    // reserve backing pages before trimming the loader's room so we can map a full StackRegion stack right before nx2_start.
+    u8 *main_stack_src = NULL;
+    u64 main_stack_size = 0, host_stack_size = 0;
+    if (!opened && nx2_game_stack_bytes) {
+        MemoryInfo omi = {0};
+        u32 opi = 0;
+        u64 cur_sp = 0;
+        __asm__ volatile("mov %0, sp" : "=r"(cur_sp));
+        if (R_SUCCEEDED(svcQueryMemory(&omi, &opi, cur_sp))) host_stack_size = omi.size;
+        const u64 need = ((u64)nx2_game_stack_bytes + 0x10000ull + 0xFFFull) & ~0xFFFull;  // +64 KB headroom for SVC/log frames
+        if (host_stack_size && need > host_stack_size) {
+            main_stack_src = (u8 *)nx2_big_alloc(need, 1);
+            if (main_stack_src) main_stack_size = need;
+        }
+    }
+    // (The room kept for the game's modules, tables and unpacked files was a guess made before the game was known. Now that it
+    // is, what the loader won't use of it is the game's: the program's heap is made that much smaller, as it was made the
+    // host's part alone before. game.c says how far it needs to reach.)
+    u64 room_back = 0, room_grown = 0;
+    if (!opened && heap_given) {
+        const u64 end = nx2_game_room_end(), host = end > heap_at ? (end - heap_at + 0x1FFFFF) & ~0x1FFFFFull : 0;
+        void *at = NULL;
+        if (host && host < heap_host && R_SUCCEEDED(svcSetHeapSize(&at, host))) {
+            room_back = heap_host - host;
+            heap_given += room_back, heap_host = host;
+            nx2_game_room_trimmed(heap_at + host);
+        } else if (!loader_room_manual) {
+            const u64 grow_end = nx2_game_bss_room_end();
+            const u64 grow_host = grow_end > heap_at ? (grow_end - heap_at + 0x1FFFFF) & ~0x1FFFFFull : 0;
+            if (grow_host > heap_host && grow_host + (512ull << 20) <= heap_was && R_SUCCEEDED(svcSetHeapSize(&at, grow_host))) {
+                room_grown = grow_host - heap_host;
+                heap_given = heap_was - grow_host, heap_host = grow_host;
+                nx2_game_room_grown(heap_at + grow_host);
+            }
+        }
+    }
+    nx2_log_start();
+    // (which loader and which menu: a log sent with a report says what it is of)
+    nx2_log("[nx2] nx2-flow game loader %s, started by %s\n", NX2_VERSION, by ? by : "a menu that does not say its version (before 0.7.3), or none");
+    if (room_back) nx2_log("[nx2] %u MB of the room kept for the game's modules and files are not needed for this game: they are the game's to take\n", room_back >> 20);
+    if (room_grown) nx2_log("[nx2] %u MB added to the loader's room for this game's module bss (now %u MB)\n", room_grown >> 20, heap_host >> 20);
+    if (menu && envHasNextLoad()) envSetNextLoad(menu, menu);
+    if (opened) {
+        nx2_log("[nx2] %s: the game can't be started (the lines above say why)\n", which ? which : "no NUP file was named: this program is started by nx2-flow's menu");
+        nx2_remote_stop();
+        nx2_crash("the game's NUP file could not be read, or holds a game this loader can't run (the log's lines that begin \"[game]\" say which and why)");
+        nx2_log_end();
+        heap_back();
+        return 1;
+    }
+#else
+    nx2_log_start();
+#endif
+    u64 total = 0, used = 0;
+    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    const u32 hos = hosversionGet();
+    nx2_log("[nx2] nx2-recomp, built for %s; Horizon %u.%u.%u; applet type %u; memory %u MB, %u MB used\n",
+#ifdef __SWITCH2__
+            "Switch 2",
+#else
+            "Switch",
+#endif
+            (u64)HOSVER_MAJOR(hos), (u64)HOSVER_MINOR(hos), (u64)HOSVER_MICRO(hos), (u64)appletGetAppletType(), total >> 20, used >> 20);
+#ifdef NX2_LOADER
+    // (The loader's games are Switch 2 games. Started over a Switch game, the program has that game's share of the memory, some
+    // 6900 MB where a Switch 2 game's is some 9100: a game that takes all it is told of then has nothing left to map and ends with
+    // a fault a little later, which says nothing of why. nx2-flow's issue 12. Said here, at the top, where a report is read first.)
+    if (total < (8000ull << 20))
+        nx2_log("[nx2] THE HOMEBREW MENU WAS STARTED OVER A TITLE THAT HAS %u MB OF MEMORY, as a Switch game has: a Switch 2 game's has some 9100 MB, "
+                "and this game may end for lack of the rest. Start the homebrew menu over a Switch 2 game\n", total >> 20);
+#endif
+
+    // the game's heap: half of what's free, 1 GB at most, in 2 MB steps as the kernel gives it
+    // (asked of malloc, not worked out from the kernel's count of free memory: the host library has taken all of it for its own heap
+    // by now, and on a Switch 2 that count said 4 MB free of 9120, which left the game none; log, 2026-11-22)
+    // Each step said and written to the card before the next: with 1 GB asked of memalign in one go, a Switch 2 closed the program
+    // before the log's first write.
+    nx2_log_flush();
+    // 2.5 GB first, then less by 256 MB at a time: a game asks its allocator for 1.92 GB in one piece at its start, and with
+    // 1 GB had a null for it, which it used (crash report, 2026-11-22). A Switch has 3.2 GB for a game in all.
+    u64 heap = 2560ull << 20;
+    u8 *block = NULL;
+    nx2_log("[nx2] the memory handed to this program: %u MB; %u MB of it set aside for the game's heap\n", early_all >> 20, early_size >> 20);
+    int live = 0;  // (a Switch 2 game's: its memory is the kernel's to give as the game asks, none set aside)
+    if (heap_was) {
+        nx2_log("[nx2] of the loader's heap of %u MB, %u MB given back to the kernel for the game's SDK to take as it asks (%x); the host keeps %u MB\n",
+                heap_was >> 20, heap_given >> 20, (u64)heap_given_rc, heap_host >> 20);
+#ifdef NX2_LOADER
+        nx2_log("[nx2] the loader's own allocator: %s\n", low_size ? "in the 64 MB the homebrew loader leaves unused" : "in the heap (the homebrew loader's first 64 MB aren't free)");
+#endif
+#ifdef NX2_GAME_MB
+        if (heap_given) {
+            // What the game is told it has: what it was built to be given, and not quite all that the kernel has (64 MB are left
+            // for what its SDK takes besides: its threads' stacks). Not more than that: with 512 MB left, a game was
+            // told of 7554 MB where it had had 7748, and ended as it loaded its world (its heaps are some 7.5 GB together; log,
+            // 2026-11-25). A game, which asks the kernel for everything it is told of in one piece, only tries that: it gives
+            // it back at once and takes what it needs as it goes.
+            // A game that keeps a stretch of address space apart from its heap (NX2_GAME_APART_MB, read from its own table of
+            // heaps when the port is made: tools/heapdef.py) is told of that much more than there is: it takes as its heap what
+            // it is told of less that stretch, into which it maps as it goes, and its fixed heaps only fit in what the console's
+            // own figure leaves. One such game, told of 7800 MB, gave its graphics a heap of no size and ended at its start; told
+            // of the console's 8992 it runs (2026-11-25). Its heap is still no more than what there is.
+#ifndef NX2_GAME_APART_MB
+#define NX2_GAME_APART_MB 0
+#endif
+#ifdef NX2_GAME_ROOM_MB  // (no figure was given for the game: this much of what there is stays outside what it is told of)
+            const u64 slack = (u64)NX2_GAME_ROOM_MB << 20, apart = (u64)NX2_GAME_APART_MB << 20;
+#else
+            const u64 slack = 64ull << 20, apart = (u64)NX2_GAME_APART_MB << 20;
+#endif
+            u64 most = (u64)NX2_GAME_MB << 20;
+            if (heap_given + apart < most + slack) most = heap_given + apart > slack ? (heap_given + apart - slack) & ~0x1FFFFFull : 0;
+#ifdef NX2_LOADER
+            // (A game that declares 1 GB+ of VirtualAddressMemory and has only fixed top-level heaps besides Reserved over-allocates
+            // SetHeapSize when told the full 8992 MB while the host takes ~450-550 MB from the kernel pool, starving MapPhysicalMemory
+            // (nx2-relink's issue 28: 7149 MB fixed + 1500 MB VAM). Trim `most` to max(fixed + 128 MB + apart,
+            // heap_given - slack) so SetHeapSize keeps >= 128 MB headroom and returns the excess physical memory to MapPhysicalMemory.)
+            if (apart >= (1024ull << 20) && nx2_game_fixed_mb && !nx2_game_auto_heaps && heap_given < most) {
+                const u64 min_most = (((u64)nx2_game_fixed_mb + 128) << 20) + apart;
+                const u64 want_most = heap_given > slack ? heap_given - slack : 0;
+                const u64 fit = ((min_most > want_most ? min_most : want_most) + 0x1FFFFFull) & ~0x1FFFFFull;
+                if (fit < most) most = fit;
+            }
+#endif
+#ifdef NX2_LOADER
+            if (nx2_game_cfg_mb && most < ((u64)nx2_game_cfg_mb << 20)) {  // (game.cfg's "memory", or the menu's: what was asked)
+                nx2_log("[nx2] game.cfg's %u MB told as they are, though %u MB are there to give\n", (u64)nx2_game_cfg_mb, most >> 20);
+                most = (u64)nx2_game_cfg_mb << 20;
+            }
+#endif
+            {  // (<folder>/told: the game is told of this many MB, whatever there is. A try, for a game that sizes itself by it.)
+                FILE *t = fopen(NX2_F("told"), "rb");
+                if (t) {
+                    unsigned long long mb = 0;
+                    if (fscanf(t, "%llu", &mb) == 1 && mb >= 512) most = mb << 20, nx2_told_from = 3;
+                    fclose(t);
+                }
+            }
+#ifdef NX2_LOADER
+            {  // (with the compat code, its own block is taken from the same heap before the game's main: what the game is told of
+               // by itself is what is left beside it, and 512 MB free, game.c)
+                extern int nx2_compat;
+                extern u64 nx2_compat_block;
+                const u64 aside = slack + nx2_compat_block + (512ull << 20);
+                const u64 room = heap_given > aside ? (heap_given - aside) & ~0x1FFFFFull : 0;
+                if (nx2_compat && !nx2_told_from && most > room) {
+                    nx2_log("[compat] the game is told of %u MB, not %u: the compat code's block of %u MB comes from the same heap\n",
+                            room >> 20, most >> 20, nx2_compat_block >> 20);
+                    most = room;
+                }
+            }
+#endif
+            nx2_told_mb = (u32)(most >> 20);
+#ifdef NX2_LOADER
+            {  // (<folder>/told-last: what this start told the game, and why; the menu shows it)
+                static const char *const why[] = {"automatic", "game.cfg", "learned", "told"};
+                FILE *l = fopen(NX2_F("told-last"), "wb");
+                if (l) {
+                    fprintf(l, "mb=%u\nfrom=%s\n", nx2_told_mb, why[nx2_told_from & 3]);
+                    fclose(l);
+                }
+            }
+#endif
+            nx2_heap_live(heap_at, heap_host, most);
+            nx2_log("[nx2] the game is told of %u MB (%u MB of them address space it keeps apart from its heap): its heap, when it asks for one, is the kernel's own, after the host's part\n",
+                    most >> 20, apart >> 20);
+            live = 1;
+#ifdef NX2_GAME_REMOTE_MB
+            // The memory the graphics server keeps in a program's name, "remote memory": how much there may be of it is set for a
+            // title by its own description (main.npdm, the number at 0x10), so a port has what the title it is started over has,
+            // not what its game was made for. A game that needs more has a mapping of its graphics refused and its SDK ends it
+            // (result 0x82f3, then nn::os::GetRemoteMemoryUsage and an abort; report, 2026-11-25). Nothing here can give more:
+            // it is said, in the log and so in a crash report, for the one who reads it.
+            {
+                u64 there = 0, held = 0;
+                if (R_SUCCEEDED(svcGetInfo(&there, 31, CUR_PROCESS_HANDLE, 0))) {
+                    svcGetInfo(&held, 32, CUR_PROCESS_HANDLE, 0);
+                    const u64 made_for = (u64)NX2_GAME_REMOTE_MB << 20;
+                    nx2_log("[nx2] memory for graphics in this program's name (\"remote memory\"): the title this was started over has %u MB (%u in use); the game was made for %u MB%s" "\n",
+                            there >> 20, held >> 20, made_for >> 20,
+                            there < made_for ? ". THAT IS LESS: the game may end for lack of it. Started over a title that has as much, it would have it" : "");
+                }
+            }
+#endif
+#ifdef NX2_GAME_NVDRV
+            // (a game of the older kind, tools/build.py: said at the start, where a report's reader looks first)
+            nx2_log("[nx2] this game is of the older kind: its program draws through the service \"nvdrv\", as a Switch game does. It runs only "
+                    "when the homebrew menu was started over a game of that same kind (the surest: this same game)\n");
+#endif
+#ifdef NX2_GAME_SYSRES_KB
+            // The "system resource" of a program: memory the kernel keeps for the program's own bookkeeping, set by its description
+            // too (main.npdm, the number at 0x14). A program that has none can't map memory into its address space as it runs
+            // (MapPhysicalMemory is refused), which the SDK asks before it tries: a game that takes its memory so ended at its
+            // start under a title that has none, where it went on under one that has (the same game, two reports, 2026-11-25).
+            {
+                u64 there = 0;
+                if (R_SUCCEEDED(svcGetInfo(&there, 16, CUR_PROCESS_HANDLE, 0))) {
+                    const u64 made_for = (u64)NX2_GAME_SYSRES_KB << 10;
+                    nx2_vam_none = !there;
+                    if (!there && made_for) vam_auto = 1;  // (the pool is taken for it, below, unless <folder>/vam says otherwise)
+                    nx2_log("[nx2] memory the system keeps for a program's own mappings (\"system resource\"): the title this was started over has %u MB; the game was made for %u MB%s\n",
+                            there >> 20, made_for >> 20,
+                            !there && made_for ? ". THERE IS NONE: a game that maps memory as it runs can't here, and may end at its start. Started over a title that has some, it would have it"
+                            : "");
+                }
+            }
+#endif
+        }
+#endif
+    }
+    if (early_block) block = early_block, heap = early_size;
+    for (; !live && !block && heap >= (64u << 20); heap = heap > (1ull << 30) ? heap - (256u << 20) : heap >> 1) {
+        nx2_log("[nx2] asking for %u MB for the game's heap\n", heap >> 20);
+        nx2_log_flush();
+        u8 *raw = malloc(heap + 0x200000);
+        if (raw) {
+            block = (u8 *)(((u64)raw + 0x1FFFFF) & ~0x1FFFFFull);
+            break;
+        }
+    }
+    if (!block) heap = 0;
+    if (!live) {
+        nx2_log("[nx2] %u MB at %p; clearing it\n", heap >> 20, (u64)block);
+        nx2_log_flush();
+        for (u64 at = 0; at < heap; at += 64u << 20) memset(block + at, 0, heap - at < (64u << 20) ? heap - at : 64u << 20);
+        nx2_heap_set(block, heap);
+    }
+    nx2_log("[nx2] the game's heap is ready\n");
+    nx2_log_flush();
+
+    {
+        FILE *f = fopen(NX2_F("debug"), "rb");
+        if (f) fclose(f), nx2_debug = 1;
+        nx2_log("[nx2] the long log is %s (<folder>/debug %s)\n", nx2_debug ? "on" : "off", nx2_debug ? "is there" : "isn't there");
+        {  // (<folder>/onecore: the game's threads are left on the core the system gives them, not spread over three; svc.c)
+            FILE *one = fopen(NX2_F("onecore"), "rb");
+            nx2_onecore = one != NULL;
+            if (one) fclose(one);
+            FILE *ipc = fopen(NX2_F("ipclog"), "rb");
+            nx2_ipclog = ipc != NULL;
+            if (ipc) fclose(ipc);
+            FILE *pin = fopen(NX2_F("pin"), "rb");
+            nx2_pin = pin != NULL;
+            if (pin) fclose(pin);
+            FILE *nl = fopen(NX2_F("nvnlock"), "rb");
+            nx2_nvnlock = nl != NULL;
+            if (nl) fclose(nl);
+            FILE *bo = fopen(NX2_F("bounce"), "rb");
+            nx2_bounce = bo != NULL;
+            if (bo) fclose(bo);
+            FILE *sw = fopen(NX2_F("stackwatch"), "rb");
+            nx2_stackwatch = sw != NULL;
+            if (sw) fclose(sw);
+            {  // (<folder>/hold: the game's threads of these numbers, as the log counts them, are made and never started: "54", or
+               // "50-54". For a game the system closes with no word: closed all the same, the cause isn't in those threads; svc.c)
+                FILE *hold = fopen(NX2_F("hold"), "rb");
+                if (hold) {
+                    if (fscanf(hold, "%d-%d", &nx2_hold_from, &nx2_hold_to) == 1) nx2_hold_to = nx2_hold_from;
+                    fclose(hold);
+                    nx2_log("[nx2] the game's threads %d to %d will be made and not started (<folder>/hold)" "\n", (s64)nx2_hold_from, (s64)nx2_hold_to);
+                }
+            }
+            {  // (<folder>/vam: the game's address regions from a pool of the heap, for a title with no system resource; vam.c.
+               // The file's number is the pool's size in MB; empty, 1024. Taken on its own when the host has no system resource
+               // and the game was made for some; a file with 0 in it turns that off.)
+                FILE *vam = fopen(NX2_F("vam"), "rb");
+                unsigned mb = 0;
+                int asked = vam != NULL;
+                if (vam) {
+                    if (fscanf(vam, "%u", &mb) != 1) mb = 0;
+                    else if (!mb) asked = -1;  // ("0": no pool)
+                    fclose(vam);
+                }
+                if (asked > 0 || (!asked && vam_auto)) {
+                    if (!asked) nx2_log("[vam] the host has no system resource: the pool is taken on its own (<folder>/vam with 0 in it: not)\n");
+                    nx2_heap_pool(mb);
+                }
+            }
+            FILE *noplt = fopen(NX2_F("noplt"), "rb");
+            nx2_noplt = noplt != NULL;
+            if (noplt) fclose(noplt);
+            FILE *own = fopen(NX2_F("ownapplet"), "rb");
+            nx2_ownapplet = own != NULL;
+            if (own) fclose(own);
+            // (<folder>/erpt: the console's error reports are looked at and copied to <folder>/reports/, and that is all this run
+            // does; erpt.c)
+            // (<folder>/control: the game's name, version and icon are asked of the console and written to the card, and that is
+            // all this run does; control.c, tools/control.py)
+            FILE *co = fopen(NX2_F("control"), "rb");
+            if (co) {
+                void nx2_control_look(void);
+                fclose(co);
+                nx2_control_look();
+                nx2_log_end();
+                heap_back();
+                return 0;
+            }
+            FILE *er = fopen(NX2_F("erpt"), "rb");
+            if (er) {
+                void nx2_erpt_look(void);
+                fclose(er);
+                nx2_erpt_look();
+                nx2_log_flush();
+                nx2_log_end();
+                heap_back();
+                return 0;
+            }
+        }
+        // <folder>/trace: every call between modules is logged (not just each one's first), from the first call of a function
+        // whose name has the file's text in it (an empty file: from the start). For finding where a game ends without a word.
+        extern char nx2_trace[96];
+        extern int nx2_trace_on;
+        {
+            {  // (<folder>/ipcbytes: the bytes of what is asked of one service, and answered)
+                extern char nx2_ipcbytes[12];
+                FILE *b = fopen(NX2_F("ipcbytes"), "rb");
+                if (b) {
+                    size_t n = fread(nx2_ipcbytes, 1, sizeof nx2_ipcbytes - 1, b);
+                    while (n && (nx2_ipcbytes[n - 1] == 10 || nx2_ipcbytes[n - 1] == 13 || nx2_ipcbytes[n - 1] == ' ')) n--;
+                    nx2_ipcbytes[n] = 0;
+                    fclose(b);
+                }
+            }
+            {  // (<folder>/refuse: services treated as refused, to see the port's stand-in for one at work)
+                extern char nx2_refuse[200];
+                FILE *refuse = fopen(NX2_F("refuse"), "rb");
+                if (refuse) {
+                    const size_t n = fread(nx2_refuse, 1, sizeof nx2_refuse - 1, refuse);
+                    nx2_refuse[n] = 0;
+                    fclose(refuse);
+                    nx2_log("[nx2] <folder>/refuse is there: these services are treated as refused: %s\n", nx2_refuse);
+                }
+            }
+            extern char nx2_slow[64];
+            FILE *slow = fopen(NX2_F("slow"), "rb");
+            if (slow) {
+                size_t n = fread(nx2_slow, 1, sizeof nx2_slow - 1, slow);
+                while (n && (nx2_slow[n - 1] == 10 || nx2_slow[n - 1] == 13 || nx2_slow[n - 1] == ' ')) n--;
+                nx2_slow[n] = 0;
+                fclose(slow);
+            }
+        }
+        {  // (<folder>/waitstat: the game's waits and clock reads counted by where they come from, said every two seconds: loader.c)
+            extern int nx2_waitstat;
+            FILE *w = fopen(NX2_F("waitstat"), "rb");
+            if (w) fclose(w), nx2_waitstat = 1, nx2_log("[nx2] the game's waits are counted by where they come from (<folder>/waitstat)\n");
+        }
+        {  // (<folder>/tracein: "module from to [from to ...]", hex offsets: loader.c)
+            extern char nx2_tracein_module[16];
+            extern u64 nx2_tracein[16];
+            extern int nx2_tracein_count;
+            FILE *in = fopen(NX2_F("tracein"), "rb");
+            if (in) {
+                unsigned long long a, b;
+                if (fscanf(in, "%15s", nx2_tracein_module) == 1)
+                    while (nx2_tracein_count < 8 && fscanf(in, "%llx %llx", &a, &b) == 2)
+                        nx2_tracein[2 * nx2_tracein_count] = a, nx2_tracein[2 * nx2_tracein_count + 1] = b, nx2_tracein_count++;
+                fclose(in);
+                nx2_log("[nx2] the calls made from %d stretches of %s are logged (<folder>/tracein)" "\n", (s64)nx2_tracein_count, nx2_tracein_module);
+                {
+                    extern u64 nx2_tracebt;
+                    extern u32 nx2_tracebt_thread;
+                    FILE *bt = fopen(NX2_F("tracebt"), "rb");
+                    if (bt) {
+                        unsigned long long v = 0, t = 0;
+                        const int got = fscanf(bt, "%llx %llx", &v, &t);
+                        if (got >= 1) nx2_tracebt = v;
+                        if (got >= 2) nx2_tracebt_thread = (u32)t;
+                        fclose(bt);
+                    }
+                }
+                extern u64 nx2_traceat;
+                FILE *at = fopen(NX2_F("traceat"), "rb");
+                if (at) {
+                    unsigned long long v = 0;
+                    if (fscanf(at, "%llx", &v) == 1) nx2_traceat = v;
+                    fclose(at);
+                }
+            }
+        }
+        f = fopen(NX2_F("trace"), "rb");
+        if (f) {
+            size_t n = fread(nx2_trace, 1, sizeof nx2_trace - 1, f);
+            while (n && (nx2_trace[n - 1] == '\n' || nx2_trace[n - 1] == '\r' || nx2_trace[n - 1] == ' ')) n--;
+            nx2_trace[n] = 0;
+            fclose(f);
+            nx2_trace_on = n ? 1 : 2;
+            nx2_log("[nx2] every call between modules is logged, from %s%s\n", n ? "the first call of a function named like " : "the start", nx2_trace);
+        }
+    }
+    nx2_rom_open();
+    nx2_save_open();
+#ifdef __SWITCH2__
+    {  // the game's sound (audio2.c), and the picture's size (gl2.c): both decided before the game's imports are bound
+#ifndef NX2_GAME_MB  // (a Switch 2 game's SDK opens aud:u itself: the port takes no session of it)
+        const int stand_in = 1;
+#else
+        // (A Switch game with the compat code over a Switch 2 title: its SDK asks for audout:u and audren:u, which such a title
+        // may not open (0x1015, and the SDK ended the program; 2026-12-12). They are stood in for as in a Switch game's port. Over a
+        // Switch title they are its own, and left so.)
+        extern int nx2_compat;
+        u64 whole = 0;
+        svcGetInfo(&whole, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+        const int stand_in = nx2_compat && whole >= (8000ull << 20);
+#endif
+        if (stand_in) {
+        static Service audio;
+        const Result rc = auduOpenAudioOutManager(&audio);
+        if (R_SUCCEEDED(rc) && !audio.object_id) nx2_audio_master = audio.session;
+        nx2_log("[audio] the Switch 2's audio output manager (aud:u): %x, session %x%s\n", (u64)rc, (u64)audio.session,
+                nx2_audio_master ? ": the game's sound goes to it" : ": not usable, the game's sound will be silent");
+        static Service renderer;
+        const Result rc2 = auduOpenAudioRendererManager(&renderer);
+        if (R_SUCCEEDED(rc2) && !renderer.object_id) nx2_audren_master = renderer.session;
+        nx2_log("[audio] the Switch 2's audio renderer manager (aud:u): %x, session %x%s\n", (u64)rc2, (u64)renderer.session,
+                nx2_audren_master ? ": a game's audio renderer goes to it" : ": not usable");
+        }
+        nx2_gl_config();
+    }
+#endif
+    if (nx2_load()) {  // (the modules couldn't be put in memory: said in the log, and back to where this was started from)
+#ifdef NX2_LOADER
+        nx2_log("[nx2] the game's modules couldn't be put in memory\n");
+#endif
+        nx2_log_flush();
+        nx2_crash("the game's modules could not be put in memory (the log's lines that begin \"[load]\" say which and why)");
+        nx2_log_end();
+        heap_back();
+        return 1;
+    }
+    nx2_preselected_capture();
+    // The system gives a program one applet session (appletOE), and the host library opened it at start; the SDK asks for its own
+    // (nn::oe::Initialize) and was refused: result 3e880, then Break (log, 2026-11-22). So the host's is closed first, as one
+    // homebrew program does before the next is loaded into the same process.
+    // Not on a Switch 2: there the SDK's request after this close ended in a fatal error of the system's applet manager (2128-0007,
+    // the console had to be forced off; log, 2026-11-22). Left open there, the request is refused and the game stops cleanly.
+#ifdef __SWITCH2__
+    // (<folder>/ownapplet: a try of the Switch's way for a Switch 2 game's own SDK, which registers by a command of its own kind.)
+    if (nx2_ownapplet) {
+        nx2_log("[nx2] the host library's applet session is closed (<folder>/ownapplet): the SDK opens and registers its own\n");
+        nx2_log_flush();
+        appletExit();
+        nx2_log("[nx2] closed\n");
+        nx2_log_flush();
+    }
+#endif
+#ifndef __SWITCH2__
+    appletExit();
+    nx2_log("[nx2] the host library's applet session is closed: the SDK opens its own\n");
+#endif
+    nx2_log_flush();
+#ifdef __SWITCH2__
+    // The controllers: the host library has its own use of the hid service from its start, and the SDK's was then refused
+    // (CreateAppletResource: 82cca; log, 2026-11-22). The host has no use for its own, so it is given up before the game asks.
+    nx2_log("[nx2] the host library's hid session: %s\n", serviceIsActive(hidGetServiceSession()) ? "open; closed now" : "not open");
+    if (serviceIsActive(hidGetServiceSession())) hidExit();
+    nx2_log_flush();
+    {
+        // A Switch 2 game that draws through its own SDK (<folder>/native): the host library made a window of its own at
+        // its start, on the layer the system gives the program, and the SDK then opens that layer too. On a Switch the host's
+        // side of all this is closed before the game starts (appletExit, above); here the window and the host's display session
+        // are, so that the layer is the SDK's alone, as it is the game's on its console.
+        FILE *native = fopen(NX2_F("native"), "rb");
+        int is_native = native != NULL;
+        if (native) fclose(native);
+#ifdef NX2_GAME_MB
+        is_native = 1;  // (built as a Switch 2 game, tools/build.py: the file is for a try with any other)
+#endif
+        if (is_native) {
+            extern void __nx_win_exit(void);
+            __nx_win_exit();
+            nx2_log("[nx2] the host library's window and display session are closed: the game's SDK opens its own\n");
+            nx2_log_flush();
+            // (The memory for graphics that is in use before the game starts, some 19 MB of what the started-over title has, is not
+            // the host library's to give back: closing its window, and its session with the graphics driver, left it as it was;
+            // measured, 2026-11-25.)
+        }
+    }
+    nx2_host_capture();
+#endif
+#ifdef NX2_LOADER
+    if (main_stack_src && main_stack_size) {
+        u64 reg_addr = 0, reg_size = 0;
+        const Result r1 = svcGetInfo(&reg_addr, InfoType_StackRegionAddress, CUR_PROCESS_HANDLE, 0);
+        const Result r2 = svcGetInfo(&reg_size, InfoType_StackRegionSize, CUR_PROCESS_HANDLE, 0);
+        u64 dst = 0;
+        if (R_SUCCEEDED(r1) && R_SUCCEEDED(r2) && reg_size > main_stack_size + 0x40000ull) {
+            for (u64 at = reg_addr + 0x10000ull; at < reg_addr + reg_size;) {
+                MemoryInfo smi = {0};
+                u32 spi = 0;
+                if (R_FAILED(svcQueryMemory(&smi, &spi, at)) || smi.addr + smi.size <= at) break;
+                if ((smi.type & 0xFFu) == MemType_Unmapped) {
+                    const u64 lo = smi.addr < at ? at : smi.addr;
+                    const u64 hi = smi.addr + smi.size > reg_addr + reg_size ? reg_addr + reg_size : smi.addr + smi.size;
+                    const u64 aligned = (lo + 0xFFFFull) & ~0xFFFFull;
+                    if (aligned >= lo && aligned + main_stack_size + 0x10000ull <= hi) {
+                        dst = aligned;
+                        break;
+                    }
+                }
+                at = smi.addr + smi.size;
+            }
+        }
+        const Result mrc = dst ? svcMapMemory((void *)dst, main_stack_src, main_stack_size) : 0xDC01u;
+        if (R_SUCCEEDED(mrc)) {
+            nx2_log("[nx2] the game asks for a %u KB main thread stack (the loader's is %u KB): mapped %u KB at %x\n",
+                    (u64)(nx2_game_stack_bytes >> 10), host_stack_size >> 10, main_stack_size >> 10, dst);
+            nx2_log_flush();
+            register u64 r_sp __asm__("x19") = (dst + main_stack_size) & ~15ull;
+            register u32 r_mh __asm__("w0") = envGetMainThreadHandle();
+            __asm__ volatile(
+                "mov sp, x19\n"
+                "mov x29, #0\n"
+                "bl nx2_start\n"
+                :
+                : "r"(r_sp), "r"(r_mh)
+                : "memory"
+            );
+            __builtin_unreachable();
+        }
+        nx2_log("[nx2] the game asks for a %u KB main thread stack (the loader's is %u KB), but mapping one failed (%x): staying on the loader's\n",
+                (u64)(nx2_game_stack_bytes >> 10), host_stack_size >> 10, (u64)mrc);
+        nx2_log_flush();
+    }
+#endif
+    nx2_start(envGetMainThreadHandle());
+    nx2_log_end();
+    heap_back();
+    return 0;
+}

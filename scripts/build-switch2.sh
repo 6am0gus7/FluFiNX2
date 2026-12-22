@@ -33,7 +33,8 @@ elf2nro build/switch2/nx2-link-switch2.elf dist/loader-probe.nro --nacp=build/sw
 "$PY" tools/verify_switch2_package.py dist/loader-probe.nro build/switch2/nx2-link-switch2.map
 (cd dist && sha256sum loader-probe.nro > probe-SHA256SUMS.txt)
 
-# generic runtime and the application (build-switch2.ps1)
+# generic runtimes (Switch 2 NUP + Switch 1 Direct) and the application (build-switch2.ps1)
 "$PY" tools/build_runtime.py --sdk "$SDK"
+"$PY" tools/build_runtime_sw1.py --sdk "$SDK"
 "$PY" tools/build_gui.py --compiler "$SDK/devkitA64/bin/aarch64-none-elf-g++" --sdk "$SDK"
 (cd dist && sha256sum n-launcher.nro > SHA256SUMS.txt && cat SHA256SUMS.txt)

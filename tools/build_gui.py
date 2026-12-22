@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 from prepare_flow import prepare
+from prepare_flow_sw1 import prepare as prepare_flow_sw1
 from prepare_zbic import prepare as prepare_zbic
 from bake_ui_font import bake
 from build_standin import build as build_standin
@@ -12,7 +13,7 @@ EXE='.exe' if os.name=='nt' else ''  # (the SDK's tools: Windows builds carry th
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--compiler',required=True);p.add_argument('--preview',action='store_true');p.add_argument('--sdk');p.add_argument('--support',default='');p.add_argument('--allocator',choices=['newlib','mimalloc'],default='newlib');a=p.parse_args()
-    prepare();bake(ROOT/'build/flow/menu/source/font_baked.h');os.chdir(ROOT)
+    prepare();prepare_flow_sw1();bake(ROOT/'build/flow/menu/source/font_baked.h');os.chdir(ROOT)
     env=dict(os.environ);env['PATH']=str(Path(a.compiler).parent)+os.pathsep+a.support+os.pathsep+env.get('PATH','')
     def run(args):subprocess.run([str(s) for s in args],env=env,check=True)
     common=['src/gui.cpp','build/flow/menu/source/nup.cpp','build/flow/menu/source/library.cpp','build/flow/menu/source/images.cpp','src/input.cpp','src/profile.cpp','src/sw1_container.cpp']
@@ -40,9 +41,12 @@ def main():
         # module, built from its vendored source, which it writes to the card for the LayeredFS backend.
         build_standin(sdk,a.support)
         blob=out/'runtime_blob.S';blob.write_text('.section .rodata.nl_runtime,"a"\n.balign 16\n.global nl_runtime_begin\n.global nl_runtime_end\nnl_runtime_begin:\n.incbin "dist/n-launcher-game.nro"\nnl_runtime_end:\n'
+                                                  '.balign 16\n.global nl_runtime_sw1_begin\n.global nl_runtime_sw1_end\nnl_runtime_sw1_begin:\n.incbin "dist/n-launcher-sw1.nro"\nnl_runtime_sw1_end:\n'
                                                   '.balign 16\n.global nl_standin_begin\n.global nl_standin_end\nnl_standin_begin:\n.incbin "build/standin/subsdk"\nnl_standin_end:\n',encoding='ascii')
         obj=out/'runtime_blob.o';cc=Path(a.compiler).with_name('aarch64-none-elf-gcc'+EXE)
         run([cc,'-c',blob,'-o',obj])
+        compat_obj=out/'compat_core.o'
+        run([cc,'-c','-O2','-fPIE','-mcpu=cortex-a78c+crypto','-mtp=soft','-ffunction-sections','-fdata-sections','-DNL_COMPAT_NO_ZSTD_COMPRESS','-Ithird_party/zstd','-Ibuild/flow-sw1/menu/source','build/flow-sw1/menu/source/compat_core.c','-o',compat_obj])
         generated=prepare_zbic();zbic_obj=out/'zbic.o'
         run([cc,'-c','-O2','-fPIE','-mcpu=cortex-a78c+crypto','-mtp=soft','-ffunction-sections','-fdata-sections','-DNX2_LOADER',generated,'-o',zbic_obj])
         lfs_obj=out/'lfs_run.o'
@@ -52,7 +56,7 @@ def main():
             mobj=out/f'mtp_{mtp_src}.o'
             run([cc,'-c','-std=gnu11','-O2','-fPIE','-mcpu=cortex-a78c+crypto','-mtp=soft','-ffunction-sections','-fdata-sections','-Wall','-Wextra','-Wno-unused-parameter','-D__SWITCH__','-D__SWITCH2__',f'-isystem',f'{sdk}/libounce/include','-Isrc/mtp',f'src/mtp/{mtp_src}.c','-o',mobj])
             mtp_objs.append(mobj)
-        run([a.compiler,*flags,*common,'src/program.cpp','src/cache.cpp','src/loader_probe.cpp','src/gui_switch.cpp','src/launch_trace.cpp','src/update.cpp','src/http.cpp','src/https_switch.cpp','src/layout.cpp','build/switch2/zstd.o',zbic_obj,lfs_obj,*mtp_objs,obj,f'-L{sdk}/libounce/lib',f'-L{sdk}/portlibs/switch2/lib','-lkaihen','-lounce_core' if a.allocator=='newlib' else '-lnx','-Wl,--gc-sections',f'-Wl,-Map,{mapfile}','-o',elf])
+        run([a.compiler,*flags,'-Ibuild/flow-sw1/menu/source',*common,'src/sw1_compat.cpp','src/program.cpp','src/cache.cpp','src/loader_probe.cpp','src/gui_switch.cpp','src/launch_trace.cpp','src/update.cpp','src/http.cpp','src/https_switch.cpp','src/layout.cpp','build/switch2/zstd.o',compat_obj,zbic_obj,lfs_obj,*mtp_objs,obj,f'-L{sdk}/libounce/lib',f'-L{sdk}/portlibs/switch2/lib','-lkaihen','-lounce_core' if a.allocator=='newlib' else '-lnx','-Wl,--gc-sections',f'-Wl,-Map,{mapfile}','-o',elf])
         map_text=mapfile.read_text(errors='replace')
         if a.allocator=='newlib' and ('libounce_core.a' not in map_text or 'malloc_init.o' in map_text or '__mi_theap_default' in map_text):
             raise RuntimeError('Frontend allocator does not match requested newlib baseline')

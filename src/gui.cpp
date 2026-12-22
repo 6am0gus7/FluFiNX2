@@ -46,6 +46,13 @@ void save_memory(const Flow::Game& game,const nx2link::MemoryProfile& memory){
 }
 std::string parent(std::string p){auto n=p.find_last_of('/');return n==0?"/":p.substr(0,n);}
 bool sw1_extracted(const Flow::Game& g){return !g.id.empty()&&Flow::Exists(g.Folder()+"/game/info.txt");}
+bool sw1_direct_eligible(const Flow::Game& g){
+    return g.is_switch1&&!g.id.empty()&&g.id.size()>=2&&g.id[0]=='0'&&g.id[1]=='1'&&
+           (g.format=="nsp"||g.format=="xci"||g.format=="sw1");
+}
+bool sw1_direct_enabled(const Flow::Game& g){
+    return sw1_direct_eligible(g)&&Flow::ReadSettings(g.Folder()+"/game.cfg")["sw1_mode"]=="direct";
+}
 std::string effective_update(const Flow::Game& g){
     if(!g.id.empty()){
         auto cfg=game_settings(g);
@@ -171,7 +178,10 @@ void Menu::scan(){
 std::string Menu::game_language_code()const{
     return (game_lang>=0&&game_lang<kGameLangCount)?std::string(kGameLangs[game_lang].code):std::string{};
 }
-void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;lang=nx2link::parse_ui_lang(cfg["language"]);nx2link::set_ui_lang(lang);beta_updates=cfg["update_channel"]=="beta";allow_exploit_donors=cfg["allow_exploit_donors"]=="1";auto_mtp=cfg["auto_mtp"]!="0";library_filter=cfg["library_filter"]=="folder"?1:cfg["library_filter"]=="extracted"?2:0;game_lang=find_game_lang(cfg["game_language"]);if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
+std::string Menu::sw1_console_mode_code()const{
+    return sw1_console_mode==1?"docked":sw1_console_mode==2?"handheld":std::string{};
+}
+void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;lang=nx2link::parse_ui_lang(cfg["language"]);nx2link::set_ui_lang(lang);beta_updates=cfg["update_channel"]=="beta";allow_exploit_donors=cfg["allow_exploit_donors"]=="1";auto_mtp=cfg["auto_mtp"]!="0";library_filter=cfg["library_filter"]=="folder"?1:cfg["library_filter"]=="extracted"?2:0;game_lang=find_game_lang(cfg["game_language"]);sw1_console_mode=cfg["sw1_console_mode"]=="docked"?1:cfg["sw1_console_mode"]=="handheld"?2:0;if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
 void Menu::folders(){dirs=Flow::ListFolders(picker);dirs.erase(std::remove_if(dirs.begin(),dirs.end(),[](const std::string& s){auto tail=s.size()>=4?s.substr(s.size()-4):"";std::transform(tail.begin(),tail.end(),tail.begin(),[](unsigned char c){return std::tolower(c);});return tail==".nup"||tail==".nsp"||tail==".nsz"||tail==".xci";}),dirs.end());folder_cursor=0;}
 std::vector<std::string> Menu::message_lines(){
     std::vector<std::string> lines;std::istringstream input(detail);std::string paragraph;
@@ -185,8 +195,9 @@ Request Menu::request(Action action){
     const auto upd=games[selected].format!="nup"?effective_update(games[selected]):std::string{};
     const auto dlcs=games[selected].format!="nup"?game_dlcs(games[selected]):std::vector<std::string>{};
     const bool dlc_off=games[selected].format!="nup"&&dlc_is_off(games[selected]);
-    if(action==Action::LaunchSw1||action==Action::ListDonors){return {action,games[selected].path,games[selected].id,games[selected].title,{},upd,dlcs,dlc_off};}
-    try{auto cfg=game_settings(games[selected]);return {action,games[selected].path,games[selected].id,games[selected].title,{nx2link::parse_memory(cfg["memory"],true),nx2link::parse_memory(cfg["room"],false)},upd,dlcs,dlc_off};}
+    const bool upd_off=games[selected].format!="nup"&&update_is_disabled(games[selected]);
+    if(action==Action::LaunchSw1||action==Action::LaunchSw1Direct||action==Action::ListDonors){return {action,games[selected].path,games[selected].id,games[selected].title,{},upd,dlcs,dlc_off,upd_off};}
+    try{auto cfg=game_settings(games[selected]);return {action,games[selected].path,games[selected].id,games[selected].title,{nx2link::parse_memory(cfg["memory"],true),nx2link::parse_memory(cfg["room"],false)},upd,dlcs,dlc_off,upd_off};}
     catch(const std::exception& e){report(tr("Perfil de memória inválido","Invalid memory profile","Perfil de memoria no válido"),std::string(e.what())+tr(". Abra Memória por jogo para restaurar o automático.",". Open Per-game memory to restore Automatic.",". Abre Memoria por juego para restaurar el modo automático."));return {};}
 }
 void Menu::load_update_entries(){
@@ -358,8 +369,8 @@ Request Menu::update(Keys k){
     }
     if(screen==Screen::Settings){
         if(k.b){screen=Screen::Library;return {};}
-        if(k.up)settings_cursor=(settings_cursor+6)%7;
-        if(k.down)settings_cursor=(settings_cursor+1)%7;
+        if(k.up)settings_cursor=(settings_cursor+7)%8;
+        if(k.down)settings_cursor=(settings_cursor+1)%8;
         if(k.a||k.left||k.right){
             auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
             if(settings_cursor==0){
@@ -387,6 +398,11 @@ Request Menu::update(Keys k){
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg))game_lang=next;
                 else report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),tr("A preferência anterior foi mantida.","The previous preference was kept.","Se mantuvo la preferencia anterior."));
             }else if(settings_cursor==5){
+                const int next=(sw1_console_mode+(k.left?2:1))%3;
+                cfg["sw1_console_mode"]=next==1?"docked":next==2?"handheld":"";
+                if(Flow::WriteSettings(Flow::kMenuCfg,cfg))sw1_console_mode=next;
+                else report(tr("Não foi possível salvar","Could not save","No se pudo guardar"),tr("A preferência anterior foi mantida.","The previous preference was kept.","Se mantuvo la preferencia anterior."));
+            }else if(settings_cursor==6){
                 const bool next=!allow_exploit_donors;
                 cfg["allow_exploit_donors"]=next?"1":"0";
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg)){
@@ -553,9 +569,22 @@ Request Menu::update(Keys k){
     }
     if(screen==Screen::Options){
         if(k.b){screen=Screen::Library;return {};}
-        const int max_row=8;
+        const int max_row=(!games.empty()&&games[selected].is_switch1)?10:8;
         if(k.up&&cursor>0)--cursor;
         if(k.down&&cursor<max_row)++cursor;
+        if((k.left||k.right)&&!games.empty()&&games[selected].is_switch1&&cursor==10){
+            auto& g=games[selected];
+            if(!g.id.empty()){
+                opt_sw1_console_mode=(opt_sw1_console_mode+(k.left?3:1))%4;
+                auto cfg=game_settings(g);
+                if(opt_sw1_console_mode==1)cfg["mode"]="docked";
+                else if(opt_sw1_console_mode==2)cfg["mode"]="handheld";
+                else if(opt_sw1_console_mode==3)cfg["mode"]="system";
+                else cfg.erase("mode");
+                Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
+            }
+            return {};
+        }
         if(k.a){
             auto& g=games[selected];
             auto handle_mods=[&]()->Request{
@@ -620,6 +649,54 @@ Request Menu::update(Keys k){
                     auto cfg=game_settings(g);
                     if(cfg["dlc"]=="0")cfg.erase("dlc");else cfg["dlc"]="0";
                     Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
+                    return {};
+                }
+                if(cursor==9){
+                    if(!sw1_direct_eligible(g)){
+                        report(tr("Switch 1 Direct (experimental)","Switch 1 Direct (experimental)","Switch 1 Direct (experimental)"),
+                               g.format=="nsz"
+                                   ?tr("Arquivos .nsz precisam ser extraídos e executados via LayeredFS. Converta para .nsp ou use LayeredFS.",
+                                       ".nsz archives require LayeredFS extraction. Use an .nsp/.xci file or stay on LayeredFS.",
+                                       "Los archivos .nsz requieren extracción para LayeredFS. Convierte a .nsp o usa LayeredFS.")
+                                   :tr("Switch 1 Direct está disponível para jogos Switch 1 (01...) em .nsp, .xci ou pasta extraída.",
+                                       "Switch 1 Direct is available for Switch 1 (01...) titles in .nsp, .xci, or extracted folders.",
+                                       "Switch 1 Direct está disponible para títulos Switch 1 (01...) en .nsp, .xci o carpeta extraída."));
+                        return {};
+                    }
+                    auto cfg=game_settings(g);
+                    opt_sw1_direct=!opt_sw1_direct;
+                    if(opt_sw1_direct)cfg["sw1_mode"]="direct";
+                    else cfg.erase("sw1_mode");
+                    Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
+                    if(opt_sw1_direct){
+                        report(tr("Modo alterado para Switch 1 Direct","Switched to Switch 1 Direct","Modo cambiado a Switch 1 Direct"),
+                               lang==nx2link::UiLang::En
+                               ?("Experimental: runs 64-bit Switch 1 .nsp/.xci games directly without LayeredFS extraction or a donor title.\n\n"
+                                 "- First setup needs Switch 1 compatibility modules (compat0..2). Hold R while launching an installed original Switch 1 game, open N Launcher and launch the game once.\n"
+                                 "- Direct saves are stored in SD:/switch/n-launcher/"+g.id+"/save/, separate from LayeredFS (lfs-save/).\n"
+                                 "- 32-bit games and .nsz updates require LayeredFS. Switch back anytime in Y -> Options -> Mode.")
+                               :lang==nx2link::UiLang::Es
+                               ?("Experimental: ejecuta juegos Switch 1 de 64 bits (.nsp/.xci) directamente sin extraer para LayeredFS ni usar título donante.\n\n"
+                                 "- La primera vez necesita los módulos de compatibilidad de Switch 1 (compat0..2): mantén R al abrir un juego original de Switch 1 instalado, entra en N Launcher y lanza el juego una vez.\n"
+                                 "- Las partidas de modo Direct se guardan en SD:/switch/n-launcher/"+g.id+"/save/, separadas de LayeredFS (lfs-save/).\n"
+                                 "- Los juegos de 32 bits y updates .nsz requieren LayeredFS. Puedes volver cuando quieras en Y -> Opciones -> Modo.")
+                               :("Experimental: executa jogos Switch 1 64-bit (.nsp/.xci) diretamente sem extrair para LayeredFS nem usar doador.\n\n"
+                                 "- Na primeira vez, são necessários os módulos compat0..2 do Switch 1: segure R ao abrir um jogo original de Switch 1 instalado, entre no N Launcher e abra o jogo uma vez.\n"
+                                 "- Os saves do modo Direct ficam em SD:/switch/n-launcher/"+g.id+"/save/, separados do LayeredFS (lfs-save/).\n"
+                                 "- Jogos 32-bit e updates .nsz exigem LayeredFS. Você pode voltar quando quiser em Y -> Opções -> Modo."));
+                    }
+                    return {};
+                }
+                if(cursor==10){
+                    if(!g.id.empty()){
+                        opt_sw1_console_mode=(opt_sw1_console_mode+1)%4;
+                        auto cfg=game_settings(g);
+                        if(opt_sw1_console_mode==1)cfg["mode"]="docked";
+                        else if(opt_sw1_console_mode==2)cfg["mode"]="handheld";
+                        else if(opt_sw1_console_mode==3)cfg["mode"]="system";
+                        else cfg.erase("mode");
+                        Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
+                    }
                     return {};
                 }
                 if(cursor==8)return {};
@@ -712,7 +789,10 @@ Request Menu::update(Keys k){
             opt_sd_saves=opt_standin&&(gcfg["sd_saves"]!="0");
             const unsigned long gm=gcfg["gpu_mb"].empty()?0ul:std::strtoul(gcfg["gpu_mb"].c_str(),nullptr,10);
             opt_gpu_mb=(gm>=32&&gm<=512)?static_cast<unsigned>(gm):0u;
-        }else{opt_standin=true;opt_sd_saves=true;opt_gpu_mb=0;}
+            opt_sw1_direct=sw1_direct_eligible(g)&&gcfg["sw1_mode"]=="direct";
+            const std::string& cm=gcfg["mode"];
+            opt_sw1_console_mode=cm=="docked"?1:cm=="handheld"?2:(cm=="system"||cm=="auto")?3:0;
+        }else{opt_standin=true;opt_sd_saves=true;opt_gpu_mb=0;opt_sw1_direct=false;opt_sw1_console_mode=0;}
         opt_debug_log=!g.id.empty()&&Flow::Exists(g.Folder()+"/debug");
     }
     if(k.a){
@@ -725,7 +805,7 @@ Request Menu::update(Keys k){
                 if(!mod_entries.empty())save_game_mods(g);
             }
         }
-        if(g.is_switch1)return request(Action::LaunchSw1);
+        if(g.is_switch1)return request(sw1_direct_enabled(g)?Action::LaunchSw1Direct:Action::LaunchSw1);
         return request(Action::Launch);
     }
     return {};
@@ -765,7 +845,7 @@ void Menu::draw(Canvas& c){
             c.FillRoundRect(x+14,y+14,130,130,12,MakeColor(35,48,63));
             if(!it->second.Empty())image(c,it->second,x+18,y+18,122,122);
             else{text(c,x+58,y+95,"N",49,accent);}
-            const char* card_status=!g.error.empty()?tr("VERIFICAR ARQUIVO","CHECK FILE","COMPROBAR ARCHIVO"):(g.is_switch1&&sw1_extracted(g)?tr("EXTRAÍDO · PRONTO","EXTRACTED · READY","EXTRAÍDO · LISTO"):tr("PRONTO PARA VERIFICAR","READY TO VERIFY","LISTO PARA VERIFICAR"));
+            const char* card_status=!g.error.empty()?tr("VERIFICAR ARQUIVO","CHECK FILE","COMPROBAR ARCHIVO"):(sw1_direct_enabled(g)?tr("DIRECT · PRONTO","DIRECT · READY","DIRECT · LISTO"):(g.is_switch1&&sw1_extracted(g)?tr("EXTRAÍDO · PRONTO","EXTRACTED · READY","EXTRAÍDO · LISTO"):tr("PRONTO PARA VERIFICAR","READY TO VERIFY","LISTO PARA VERIFICAR")));
             text(c,x+158,y+40,card_status,10,g.error.empty()?accent:MakeColor(255,171,123));
             auto lines=WrapLines(font,g.title,21,184);int ty=y+73;
             for(std::size_t j=0;j<std::min<std::size_t>(3,lines.size());++j){text(c,x+158,ty,fit(lines[j],184,21),21);ty+=25;}
@@ -907,31 +987,34 @@ void Menu::draw(Canvas& c){
         }
         c.FillRoundRect(238,126,805,476,22,panel);
         if(screen==Screen::Settings){
-            text(c,270,168,tr("Ajustes do aplicativo","App settings","Ajustes de la aplicación"),26);
+            text(c,270,164,tr("Ajustes do aplicativo","App settings","Ajustes de la aplicación"),25);
             const char* s_labels[]={
                 tr("Verificar atualizações ao abrir","Check for updates on startup","Comprobar actualizaciones al abrir"),
                 tr("Idioma do menu / Language","Menu language / Idioma","Idioma del menú / Language"),
                 tr("Canal de atualização","Update channel","Canal de actualización"),
                 tr("Filtro da biblioteca","Library filter","Filtro de biblioteca"),
                 tr("Idioma dos jogos (Switch 2)","Game language (Switch 2)","Idioma de los juegos (Switch 2)"),
+                tr("Modo de tela Switch 1 (Direct)","Switch 1 display mode (Direct)","Modo de pantalla Switch 1 (Direct)"),
                 tr("Doador manual de exploit (SW1)","Manual exploit donor (SW1)","Donante manual de exploit (SW1)"),
                 tr("Auto-MTP ao conectar USB","Auto-MTP on USB connect","Auto-MTP al conectar USB")
             };
             const char* gl_val=tr(kGameLangs[game_lang].pt,kGameLangs[game_lang].en,kGameLangs[game_lang].es);
+            const char* sw1_cm_val=sw1_console_mode==1?"Docked":sw1_console_mode==2?"Handheld":tr("Console (padrão)","Console (default)","Consola (por defecto)");
             const char* s_values[]={
                 automatic_updates?tr("Ativada","Enabled","Activado"):tr("Desativada","Disabled","Desactivado"),
                 nx2link::ui_lang_name(lang),
                 beta_updates?tr("Testes (Beta)","Test (Beta)","Pruebas (Beta)"):tr("Estável","Stable","Estable"),
                 filter_label,
                 gl_val,
+                sw1_cm_val,
                 allow_exploit_donors?tr("Permitido (risco!)","Allowed (risk!)","Permitido (¡riesgo!)"):tr("Bloqueado","Blocked","Bloqueado"),
                 auto_mtp?tr("Ativado","Enabled","Activado"):tr("Desativado","Disabled","Desactivado")
             };
-            for(int i=0;i<7;++i){
-                int y=188+i*39;
-                c.FillRoundRect(265,y,750,34,9,settings_cursor==i?MakeColor(36,72,69):bg);
-                text(c,283,y+23,s_labels[i],17,settings_cursor==i?accent:white);
-                text(c,785,y+23,fit(s_values[i],215,16),16,accent);
+            for(int i=0;i<8;++i){
+                int y=180+i*35;
+                c.FillRoundRect(265,y,750,31,9,settings_cursor==i?MakeColor(36,72,69):bg);
+                text(c,283,y+21,s_labels[i],16,settings_cursor==i?accent:white);
+                text(c,785,y+21,fit(s_values[i],215,15),15,accent);
             }
             const char* s_help=settings_cursor==0
                 ?tr("Ao abrir o N Launcher, consulta se existe uma nova versão. Você confirma antes de baixar e instalar. A opção R continua disponível.",
@@ -954,13 +1037,17 @@ void Menu::draw(Canvas& c){
                     "Overrides the language reported to Switch 2 (.nup) games even when the console is in English (e.g., CivSwitch). System keeps the console default.",
                     "Fuerza el idioma informado a los juegos de Switch 2 (.nup) aunque la consola esté en inglés (ej.: CivSwitch). Sistema mantiene el idioma de la consola.")
                 :settings_cursor==5
+                ?tr("Padrão global para jogos Switch 1 em modo Direct: Console (real), Docked (força resolução de TV mesmo portátil) ou Handheld. O ajuste específico do jogo (Y → Opções) sempre prevalece.",
+                    "Global default for Switch 1 Direct games: Console (real), Docked (forces TV mode in handheld) or Handheld. Per-game setting (Y → Options) always prevails.",
+                    "Modo global para juegos Switch 1 en Direct: Consola (real), Docked (fuerza modo TV incluso portátil) o Handheld. El ajuste específico de cada juego (Y → Opciones) siempre prevalece.")
+                :settings_cursor==6
                 ?tr("Permite listar jogos de exploit (Civ VII, SmileBASIC 4, Seedsow) na escolha MANUAL de doador. Nunca são usados no automático. Risco de afetar o desbloqueio!",
                     "Allows exploit titles (Civ VII, SmileBASIC 4, Seedsow) in MANUAL donor selection. Never used automatically. Risk of affecting your exploit save!",
                     "Permite listar títulos de exploit (Civ VII, SmileBASIC 4, Seedsow) en la selección MANUAL de donante. Nunca se usan en automático. ¡Riesgo para tu exploit!")
                 :tr("Abre o Modo USB (MTP) automaticamente ao conectar um cabo de dados ao PC fora do dock (ignora carregadores). Fecha ao desconectar o cabo ou pressionar B.",
                     "Automatically opens USB Mode (MTP) when a PC data cable is connected outside the dock (ignores chargers). Closes when unplugged or on B.",
                     "Abre el Modo USB (MTP) automáticamente al conectar un cable de datos al PC fuera del dock (ignora cargadores). Se cierra al desconectar el cable o pulsar B.");
-            int y=476;for(const auto& row:WrapLines(font,s_help,16,720)){text(c,273,y,row,16,muted);y+=23;}
+            int y=480;for(const auto& row:WrapLines(font,s_help,15,720)){text(c,273,y,row,15,muted);y+=21;}
             text(c,273,578,tr("A / Esq / Dir  Alterar   ·   B  Voltar","A / Left / Right  Change   ·   B  Back","A / Izq / Der  Cambiar   ·   B  Volver"),18,accent);
         }else if(screen==Screen::Picker){
             text(c,270,171,tr("Onde estão seus jogos?","Where are your games?","¿Dónde están tus juegos?"),28);text(c,270,207,fit(picker,730,16),16,accent);
@@ -979,8 +1066,8 @@ void Menu::draw(Canvas& c){
                 }
             }
             text(c,270,175,tr("Opções do jogo","Game options","Opciones del juego"),28);text(c,270,210,fit(sub,730,18),18,muted);
-            std::string row_str[9];
-            const int nrows=9;
+            std::string row_str[11];
+            const int nrows=g.is_switch1?11:9;
             int active_mods=0;
             for(const auto& m:mod_entries)if(m.enabled)++active_mods;
             const std::string mods_row=!mod_entries.empty()
@@ -1019,6 +1106,19 @@ void Menu::draw(Canvas& c){
                 row_str[8]=g.format=="nup"?std::string(tr("DLC: Não disponível para NUP","DLC: Not available for NUP","DLC: No disponible para NUP"))
                           :dlc_is_off(g)?std::string(tr("DLC: Desligado (jogar sem DLC)","DLC: Off (play without DLC)","DLC: Desactivado (jugar sin DLC)"))+found
                           :std::string(tr("DLC: Ligado (extrair e usar)","DLC: On (extract and use)","DLC: Activado (extraer y usar)"))+found;
+                row_str[9]=!sw1_direct_eligible(g)
+                    ?(g.format=="nsz"?tr("Modo: LayeredFS (Direct não suporta .nsz)","Mode: LayeredFS (Direct does not support .nsz)","Modo: LayeredFS (Direct no admite .nsz)")
+                                     :tr("Modo: LayeredFS (Direct indisponível)","Mode: LayeredFS (Direct unavailable)","Modo: LayeredFS (Direct no disponible)"))
+                    :(opt_sw1_direct?tr("Modo: Direct (sem LayeredFS · trocar p/ LayeredFS)","Mode: Direct (no LayeredFS · switch to LayeredFS)","Modo: Direct (sin LayeredFS · cambiar a LayeredFS)")
+                                    :tr("Modo: LayeredFS (trocar p/ Direct · experimental)","Mode: LayeredFS (switch to Direct · experimental)","Modo: LayeredFS (cambiar a Direct · experimental)"));
+                const char* g_cm=sw1_console_mode==1?"Docked":sw1_console_mode==2?"Handheld":tr("Console","Console","Consola");
+                row_str[10]=opt_sw1_console_mode==1
+                    ?tr("Tela (Direct): Docked (este jogo)","Display (Direct): Docked (this game)","Pantalla (Direct): Docked (este juego)")
+                    :opt_sw1_console_mode==2
+                    ?tr("Tela (Direct): Handheld (este jogo)","Display (Direct): Handheld (this game)","Pantalla (Direct): Handheld (este juego)")
+                    :opt_sw1_console_mode==3
+                    ?tr("Tela (Direct): Console (este jogo)","Display (Direct): Console (this game)","Pantalla (Direct): Consola (este juego)")
+                    :(std::string(tr("Tela (Direct): Global (","Display (Direct): Global (","Pantalla (Direct): Global ("))+g_cm+")");
             }else{
                 row_str[0]=tr("Memória por jogo","Per-game memory","Memoria por juego");
                 row_str[1]=tr("Preparar e verificar jogo","Prepare and verify game","Preparar y verificar juego");
@@ -1032,13 +1132,13 @@ void Menu::draw(Canvas& c){
                     ?tr("Log detalhado (debug): Ligado","Detailed debug log: On","Registro detallado (debug): Activado")
                     :tr("Log detalhado (debug): Desligado","Detailed debug log: Off","Registro detallado (debug): Desactivado");
             }
-            const int rstep=nrows>8?35:39;
-            const int rh=nrows>8?31:34;
-            const int rty=nrows>8?21:23;
-            const int rtop=nrows>8?222:226;
-            const int rfs=nrows>8?16:17;
+            const int rstep=nrows>10?30:(nrows>9?33:(nrows>8?35:39));
+            const int rh=nrows>10?27:(nrows>9?29:(nrows>8?31:34));
+            const int rty=nrows>10?19:(nrows>9?20:(nrows>8?21:23));
+            const int rtop=nrows>10?218:(nrows>9?220:(nrows>8?222:226));
+            const int rfs=nrows>10?14:(nrows>9?15:(nrows>8?16:17));
             for(int i=0;i<nrows;++i){int y=rtop+i*rstep;c.FillRoundRect(265,y,750,rh,9,cursor==i?MakeColor(36,72,69):bg);text(c,284,y+rty,fit(row_str[i],710,rfs),rfs,cursor==i?accent:white);}
-            text(c,272,564,tr("A  Selecionar   ·   B  Voltar","A  Select   ·   B  Back","A  Seleccionar   ·   B  Volver"),18,muted);
+            text(c,272,568,tr("A  Selecionar   ·   B  Voltar","A  Select   ·   B  Back","A  Seleccionar   ·   B  Volver"),18,muted);
         }else if(screen==Screen::Mods){
             const auto& g=games[selected];
             std::string sub=g.title+(g.id.empty()?"":(" · "+g.id));
