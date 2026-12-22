@@ -1,6 +1,6 @@
-# N Launcher · PC Prep (`tools/pc_tool`)
+# FluFiNX2 · PC Prep (`tools/pc_tool`)
 
-Desktop drag-and-drop & CLI utility to prepare Nintendo Switch 2 / Switch 1 backups directly on your PC for **N Launcher** — avoiding the **2× SD card space peak** during on-console LayeredFS extraction and eliminating Switch 2 SD cache duplication (`content/<sha256>/`) via streaming **Zstd → LZ4B** repacking.
+Desktop drag-and-drop & CLI utility to prepare Nintendo Switch 2 / Switch 1 backups directly on your PC for **FluFiNX2** — avoiding the **2× SD card space peak** during on-console LayeredFS extraction and eliminating Switch 2 SD cache duplication (`content/<sha256>/`) via streaming **Zstd → LZ4B** repacking.
 
 ## Features
 
@@ -13,10 +13,10 @@ Desktop drag-and-drop & CLI utility to prepare Nintendo Switch 2 / Switch 1 back
     - Switch 2 Editions whose effective `main.npdm` relies on Switch 1 `nvdrv` graphics (or 32-bit) → **LayeredFS** (automatically sets `force_lfs=1` in `game.cfg`).
   - Every queued game also has a manual mode override (`Auto` / `Direct Load` / `LayeredFS`).
 - **Automatic FAT32 vs exFAT detection** (Linux, Windows, macOS):
-  - **FAT32:** automatically splits outputs ≥ 4 GiB into `00`, `01`, … parts (`0xFFFF0000` bytes, compatible with N Launcher and kaiHEN `20261201.1+`).
+  - **FAT32:** automatically splits outputs ≥ 4 GiB into `00`, `01`, … parts (`0xFFFF0000` bytes, compatible with FluFiNX2 and kaiHEN `20261201.1+`).
   - **exFAT / NTFS / ext4:** writes a single contiguous `.nup` or `romfs.bin`.
 - **Zero-temp-file Zstd → LZ4B streaming repacking** (for Direct Load `.nup`s):
-  - Detects RomFS files > 64 MiB compressed with Zstd (codec 1) and repacks them to streaming 64 KiB **LZ4B** (codec 2) on the fly while verifying every file's SHA-256 — so N Launcher needs **zero `content/` SD cache** and boots immediately.
+  - Detects RomFS files > 64 MiB compressed with Zstd (codec 1) and repacks them to streaming 64 KiB **LZ4B** (codec 2) on the fly while verifying every file's SHA-256 — so FluFiNX2 needs **zero `content/` SD cache** and boots immediately.
 - **Complete LayeredFS metadata:** writes `exefs/` (with `.stub` files), `romfs.bin`, embedded `.nup` DLC packages into `aoc/<index>/` (with `.ok` markers), complete `info.txt` (including `title`, `publisher`, `version`, and `main.npdm` donor requirements), and `cache/<title_id>.jpg` icon.
 - **Direct USB MTP transfer:**
   - Automatically detects a Switch 2 connected over USB MTP (`kioclient` on Linux KDE, GVFS on Linux GNOME/XFCE, WPD on Windows) in **Detect SD / MTP**, reads `menu.cfg` and caches `prod.keys` directly from the Switch, prepares files in disk-backed staging (never `/tmp` RAM), streams them over MTP, and cleans up automatically (or uploads single Direct Load `.nup`s directly without staging).

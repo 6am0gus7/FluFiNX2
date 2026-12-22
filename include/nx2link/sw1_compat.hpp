@@ -34,9 +34,10 @@ bool inspect_compat_file(const std::filesystem::path& path, CompatFileInfo& out)
 bool compat_dir_valid(const std::filesystem::path& dir);
 
 // Searches standard compat folders under card_root ("sdmc:" on console):
-//   1. <card_root>/switch/n-launcher/compat
-//   2. <card_root>/nx2-flow/compat
-//   3. <card_root>/switch/nx2-brerun/compat
+//   1. <card_root>/switch/flufinx2/compat
+//   2. <card_root>/switch/n-launcher/compat
+//   3. <card_root>/nx2-flow/compat
+//   4. <card_root>/switch/nx2-brerun/compat
 // Returns the first complete valid directory (in card-root form), or empty string.
 std::string find_compat_dir(const std::string& card_root);
 
@@ -50,7 +51,7 @@ bool extract_compat_from_pieces(const std::vector<CompatPiece>& pieces,
 
 // Ensures compat0..2 exist on card_root; reuses an existing complete set if found,
 // otherwise (on Switch 2) scans process memory via svcQueryMemory and extracts them
-// to <card_root>/switch/n-launcher/compat.
+// to <card_root>/switch/flufinx2/compat.
 bool ensure_compat_modules(const std::string& card_root,
                            std::string& out_dir,
                            const CompatProgress& progress,
@@ -58,12 +59,12 @@ bool ensure_compat_modules(const std::string& card_root,
                            bool english = true);
 
 struct Sw1DirectArgs {
-    std::string loader;      // sdmc:/switch/n-launcher/.runtime/n-launcher-sw1.nro
-    std::string game_path;   // sdmc:/.../Game.nsp (file or split folder) or prepared game folder
-    std::string menu;        // sdmc:/switch/n-launcher/n-launcher.nro
-    std::string keys_path;   // optional explicit prod.keys path
-    std::string update_path; // optional explicit update NSP path (file or split folder)
-    std::string compat_dir;   // sdmc:/switch/n-launcher/compat (or reused compat dir)
+    std::string loader;       // sdmc:/switch/flufinx2/.runtime/flufinx2-sw1.nro
+    std::string game_path;    // sdmc:/.../Game.nsp (file or split folder) or prepared game folder
+    std::string menu;         // sdmc:/switch/flufinx2/flufinx2.nro
+    std::string keys_path;    // optional explicit prod.keys path
+    std::string update_path;  // optional explicit update NSP path (file or split folder)
+    std::string compat_dir;   // sdmc:/switch/flufinx2/compat (or reused compat dir)
     std::string game_lang;    // optional language code (e.g. es-419, pt-BR)
     std::string console_mode; // optional: "docked", "handheld", or "system"
     bool updates_off{};

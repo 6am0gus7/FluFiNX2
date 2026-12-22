@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""N Launcher GUI build and previews, using the same frontend sources."""
+"""FluFiNX2 GUI build and previews, using the same frontend sources."""
 import argparse, os, subprocess, sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
@@ -35,13 +35,13 @@ def main():
     else:
         if not a.sdk:p.error('--sdk required for Switch 2')
         sdk=Path(a.sdk).as_posix();env['DEVKITPRO']=sdk
-        elf=out/'n-launcher.elf';mapfile=out/'n-launcher.map'
+        elf=out/'flufinx2.elf';mapfile=out/'flufinx2.map'
         flags+=['-fPIE','-ffunction-sections','-fdata-sections','-mcpu=cortex-a78c+crypto','-mtp=soft','-ftls-model=local-exec','-D__SWITCH__','-D__SWITCH2__',f'-specs={sdk}/libounce/switch.specs','-isystem',f'{sdk}/libounce/include','-Ithird_party/zstd','-Ibuild/generated']
-        # The single user-facing NRO carries its own generic loader; no game-specific build. And the service stand-in
+        # The single user-facing NRO carries its own generic loaders; no game-specific build. And the service stand-in
         # module, built from its vendored source, which it writes to the card for the LayeredFS backend.
         build_standin(sdk,a.support)
-        blob=out/'runtime_blob.S';blob.write_text('.section .rodata.nl_runtime,"a"\n.balign 16\n.global nl_runtime_begin\n.global nl_runtime_end\nnl_runtime_begin:\n.incbin "dist/n-launcher-game.nro"\nnl_runtime_end:\n'
-                                                  '.balign 16\n.global nl_runtime_sw1_begin\n.global nl_runtime_sw1_end\nnl_runtime_sw1_begin:\n.incbin "dist/n-launcher-sw1.nro"\nnl_runtime_sw1_end:\n'
+        blob=out/'runtime_blob.S';blob.write_text('.section .rodata.nl_runtime,"a"\n.balign 16\n.global nl_runtime_begin\n.global nl_runtime_end\nnl_runtime_begin:\n.incbin "dist/flufinx2-game.nro"\nnl_runtime_end:\n'
+                                                  '.balign 16\n.global nl_runtime_sw1_begin\n.global nl_runtime_sw1_end\nnl_runtime_sw1_begin:\n.incbin "dist/flufinx2-sw1.nro"\nnl_runtime_sw1_end:\n'
                                                   '.balign 16\n.global nl_standin_begin\n.global nl_standin_end\nnl_standin_begin:\n.incbin "build/standin/subsdk"\nnl_standin_end:\n',encoding='ascii')
         obj=out/'runtime_blob.o';cc=Path(a.compiler).with_name('aarch64-none-elf-gcc'+EXE)
         run([cc,'-c',blob,'-o',obj])
@@ -56,17 +56,17 @@ def main():
             mobj=out/f'mtp_{mtp_src}.o'
             run([cc,'-c','-std=gnu11','-O2','-fPIE','-mcpu=cortex-a78c+crypto','-mtp=soft','-ffunction-sections','-fdata-sections','-Wall','-Wextra','-Wno-unused-parameter','-D__SWITCH__','-D__SWITCH2__',f'-isystem',f'{sdk}/libounce/include','-Isrc/mtp',f'src/mtp/{mtp_src}.c','-o',mobj])
             mtp_objs.append(mobj)
-        run([a.compiler,*flags,'-Ibuild/flow-sw1/menu/source',*common,'src/sw1_compat.cpp','src/program.cpp','src/cache.cpp','src/loader_probe.cpp','src/gui_switch.cpp','src/launch_trace.cpp','src/update.cpp','src/http.cpp','src/https_switch.cpp','src/layout.cpp','build/switch2/zstd.o',compat_obj,zbic_obj,lfs_obj,*mtp_objs,obj,f'-L{sdk}/libounce/lib',f'-L{sdk}/portlibs/switch2/lib','-lkaihen','-lounce_core' if a.allocator=='newlib' else '-lnx','-Wl,--gc-sections',f'-Wl,-Map,{mapfile}','-o',elf])
+        run([a.compiler,*flags,'-Ibuild/flow-sw1/menu/source',*common,'src/sw1_compat.cpp','src/program.cpp','src/cache.cpp','src/loader_probe.cpp','src/gui_switch.cpp','src/launch_trace.cpp','src/layout.cpp','build/switch2/zstd.o',compat_obj,zbic_obj,lfs_obj,*mtp_objs,obj,f'-L{sdk}/libounce/lib',f'-L{sdk}/portlibs/switch2/lib','-lkaihen','-lounce_core' if a.allocator=='newlib' else '-lnx','-Wl,--gc-sections',f'-Wl,-Map,{mapfile}','-o',elf])
         map_text=mapfile.read_text(errors='replace')
         if a.allocator=='newlib' and ('libounce_core.a' not in map_text or 'malloc_init.o' in map_text or '__mi_theap_default' in map_text):
             raise RuntimeError('Frontend allocator does not match requested newlib baseline')
         print('Frontend allocator:',a.allocator)
         version=(ROOT/'include/nx2link/version.hpp').read_text().split('"')[1]
-        run([f'{sdk}/tools/bin/nacptool{EXE}','--create','N Launcher','David Kalil Braga',version,out/'app.nacp'])
+        run([f'{sdk}/tools/bin/nacptool{EXE}','--create','FluFiNX2','6am0gus7 / David Kalil Braga',version,out/'app.nacp'])
         from PIL import Image,ImageDraw,ImageFont
         icon=Image.new('RGB',(256,256),(12,17,25));draw=ImageDraw.Draw(icon);draw.rounded_rectangle((28,28,228,228),radius=56,fill=(80,226,184))
-        font=ImageFont.truetype(str(ROOT/'third_party/noto-sans/NotoSans.ttf'),164);draw.text((128,119),'N',font=font,anchor='mm',fill=(12,17,25));icon.save(out/'icon.jpg',quality=95)
-        nro=ROOT/'dist/n-launcher.nro'
+        font=ImageFont.truetype(str(ROOT/'third_party/noto-sans/NotoSans.ttf'),164);draw.text((128,124),'F',font=font,anchor='mm',fill=(12,17,25));icon.save(out/'icon.jpg',quality=95)
+        nro=ROOT/'dist/flufinx2.nro'
         run([f'{sdk}/tools/bin/elf2nro{EXE}',elf,nro,f'--nacp={out}/app.nacp',f'--icon={out}/icon.jpg'])
         run([sys.executable,'tools/verify_switch2_package.py',nro,mapfile])
         print(nro)

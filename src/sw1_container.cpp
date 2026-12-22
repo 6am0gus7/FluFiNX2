@@ -453,7 +453,7 @@ bool load_prod_keys(const std::filesystem::path& path, KeySet& out, std::string&
 }
 
 bool load_default_prod_keys(const std::string& card_root, KeySet& out, std::string& found_path, std::string& error) {
-    for (const char* rel : {"/switch/prod.keys", "/switch/n-launcher/prod.keys"}) {
+    for (const char* rel : {"/switch/prod.keys", "/switch/flufinx2/prod.keys", "/switch/n-launcher/prod.keys"}) {
         const std::string full = card_root + rel;
         std::string err;
         if (load_prod_keys(std::filesystem::u8path(full), out, err)) {

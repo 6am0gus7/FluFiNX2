@@ -1,6 +1,6 @@
 #!/bin/sh
 # Linux/WSL counterpart of build-switch2.ps1 (with build-probe.ps1): builds and verifies the diagnostics probe, the
-# generic runtime and the N Launcher NRO with a devkitPro + ounce-devkit installation (devkitA64, switch-tools,
+# generic runtime and the FluFiNX2 NRO with a devkitPro + ounce-devkit installation (devkitA64, switch-tools,
 # libounce, ouncevk, libkaihen). Releases still come from the pinned Windows SDK in CI.
 #   scripts/build-switch2.sh [devkitpro-root] [python]
 # Without a local devkit, ounce-devkit's Docker image (docker build -t ounce-devkit . in its repository) works too:
@@ -28,7 +28,7 @@ aarch64-none-elf-g++ -std=c++17 -O2 -fPIE -Wall -Wextra -Werror $arch -ftls-mode
     -isystem "$SDK/libounce/include" -Wl,--gc-sections -Wl,-Map,build/switch2/nx2-link-switch2.map \
     src/input.cpp src/program.cpp src/loader_probe.cpp src/switch_main.cpp build/switch2/zstd.o build/switch2/zbic.o \
     "-L$SDK/libounce/lib" "-L$SDK/portlibs/switch2/lib" -lkaihen -lnx -o build/switch2/nx2-link-switch2.elf
-nacptool --create 'N Launcher - Diagnostics' 'David Kalil Braga' "$version" build/switch2/app.nacp
+nacptool --create 'FluFiNX2 - Diagnostics' '6am0gus7 / David Kalil Braga' "$version" build/switch2/app.nacp
 elf2nro build/switch2/nx2-link-switch2.elf dist/loader-probe.nro --nacp=build/switch2/app.nacp "--icon=$SDK/libounce/default_icon.jpg"
 "$PY" tools/verify_switch2_package.py dist/loader-probe.nro build/switch2/nx2-link-switch2.map
 (cd dist && sha256sum loader-probe.nro > probe-SHA256SUMS.txt)
@@ -37,4 +37,4 @@ elf2nro build/switch2/nx2-link-switch2.elf dist/loader-probe.nro --nacp=build/sw
 "$PY" tools/build_runtime.py --sdk "$SDK"
 "$PY" tools/build_runtime_sw1.py --sdk "$SDK"
 "$PY" tools/build_gui.py --compiler "$SDK/devkitA64/bin/aarch64-none-elf-g++" --sdk "$SDK"
-(cd dist && sha256sum n-launcher.nro > SHA256SUMS.txt && cat SHA256SUMS.txt)
+(cd dist && sha256sum flufinx2.nro > SHA256SUMS.txt && cat SHA256SUMS.txt)

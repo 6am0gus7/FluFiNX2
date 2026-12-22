@@ -18,7 +18,7 @@ try {
     if($LASTEXITCODE -ne 0){throw 'Native backend probe build failed'}
     python tests/test_native_backend.py build/host/native-backend.exe
     if($LASTEXITCODE -ne 0){throw 'Native backend tests failed'}
-    & $Compiler -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wall -Wextra -Werror -Iinclude src/input.cpp src/update.cpp src/http.cpp src/profile.cpp src/layout.cpp tests/test_app_core.cpp -o build/host/app-core-test.exe
+    & $Compiler -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wall -Wextra -Werror -Iinclude src/input.cpp src/profile.cpp src/layout.cpp tests/test_app_core.cpp -o build/host/app-core-test.exe
     if($LASTEXITCODE -ne 0){throw 'App core build failed'}
     & $Compiler -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wall -Wextra -Werror -Iinclude tests/test_frame_acquire.cpp -o build/host/frame-acquire-test.exe
     if($LASTEXITCODE -ne 0){throw 'Frame acquisition test build failed'}
@@ -28,11 +28,7 @@ try {
     if($LASTEXITCODE -ne 0){throw 'Priority-lock test build failed'}
     & build/host/priority-lock-test.exe
     if($LASTEXITCODE -ne 0){throw 'Priority-lock tests failed'}
-    & $Compiler -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wall -Wextra -Werror -Itests/tls_mock -Iinclude tests/test_tls_socket.cpp -o build/host/tls-socket-test.exe
-    if($LASTEXITCODE -ne 0){throw 'TLS socket test build failed'}
-    & build/host/tls-socket-test.exe
-    if($LASTEXITCODE -ne 0){throw 'TLS socket tests failed'}
-    $taskTemp=Join-Path $env:TEMP ('n-launcher-app-core-'+[guid]::NewGuid().ToString('N'))
+    $taskTemp=Join-Path $env:TEMP ('flufinx2-app-core-'+[guid]::NewGuid().ToString('N'))
     & build/host/app-core-test.exe $taskTemp
     if($LASTEXITCODE -ne 0){throw 'App core tests failed'}
     python tools/prepare_flow_sw1.py
@@ -41,7 +37,7 @@ try {
     if($LASTEXITCODE -ne 0){throw 'compat_core build failed'}
     & $Compiler -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wall -Wextra -Werror -Iinclude -Ithird_party/zstd -Ibuild/flow-sw1/menu/source src/sw1_compat.cpp tests/test_sw1_compat.cpp build/host/compat_core.o build/host/zstd.o -o build/host/sw1-compat-test.exe
     if($LASTEXITCODE -ne 0){throw 'SW1 compat test build failed'}
-    $compatTemp=Join-Path $env:TEMP ('n-launcher-sw1-compat-'+[guid]::NewGuid().ToString('N'))
+    $compatTemp=Join-Path $env:TEMP ('flufinx2-sw1-compat-'+[guid]::NewGuid().ToString('N'))
     & build/host/sw1-compat-test.exe $compatTemp
     if($LASTEXITCODE -ne 0){throw 'SW1 compat tests failed'}
 

@@ -16,7 +16,7 @@ def main():
     flags=['-O2','-g','-Wall','-ffunction-sections','-fdata-sections',*arch,'-D__SWITCH__','-D__SWITCH2__',f'-I{sdk.as_posix()}/libounce/include',f'-I{sdk.as_posix()}/portlibs/switch2/include',f'-I{ROOT.as_posix()}/include',f'-I{runtime.as_posix()}',f'-I{ROOT.as_posix()}/third_party/zstd']
     version=(ROOT/'include/nx2link/version.hpp').read_text().split('"')[1]
     loader_version=json.loads((ROOT/'config/flow.json').read_text())['loaderVersion']
-    defines=['-DNX2_LOADER']+[f'-DNX2_GAME_{key}=nx2_game_{key.lower()}' for key in ['MB','ROOM_MB','APART_MB','REMOTE_MB','SYSRES_KB']]+[f'-DNX2_VERSION="N-Launcher-{version}-flow-{loader_version}"']
+    defines=['-DNX2_LOADER']+[f'-DNX2_GAME_{key}=nx2_game_{key.lower()}' for key in ['MB','ROOM_MB','APART_MB','REMOTE_MB','SYSRES_KB']]+[f'-DNX2_VERSION="FluFiNX2-{version}-flow-{loader_version}"']
     objects=[]
     for source in sorted(runtime.glob('*')):
         if source.suffix not in ['.c','.s']:continue
@@ -24,10 +24,10 @@ def main():
     z=build/'zstd.o';run([cc,'-c',*flags,'-DZSTD_DISABLE_ASM',ROOT/'third_party/zstd/zstddeclib.c','-o',z]);objects.append(z)
     for source in [ROOT/'src/native_input.cpp',ROOT/'src/input.cpp']:
         obj=build/(source.name+'.o');run([cpp,'-c','-std=c++17',*flags,source,'-o',obj]);objects.append(obj)
-    elf=build/'n-launcher-game.elf';link_map=build/'n-launcher-game.map'
+    elf=build/'flufinx2-game.elf';link_map=build/'flufinx2-game.map'
     run([cpp,*arch,f'-specs={sdk.as_posix()}/libounce/switch.specs',*objects,f'-L{sdk.as_posix()}/libounce/lib',f'-L{sdk.as_posix()}/portlibs/switch2/lib','-lEGL','-lGLESv2','-lglapi','-ldrm_nouveau','-lnx','-Wl,--gc-sections','-Wl,--wrap=__libnx_exception_entry','-Wl,--wrap=svcBreak,--wrap=svcExitProcess,--wrap=svcReturnFromException,--wrap=abort,--wrap=svcExitThread',f'-Wl,-Map,{link_map}','-o',elf])
-    run([sdk/f'tools/bin/nacptool{EXE}','--create','N Launcher - Game Loader','David Kalil Braga / Olmectron',version,build/'app.nacp'])
-    nro=ROOT/'dist/n-launcher-game.nro';nro.parent.mkdir(exist_ok=True)
+    run([sdk/f'tools/bin/nacptool{EXE}','--create','FluFiNX2 - Game Loader','6am0gus7 / David Kalil Braga / Olmectron',version,build/'app.nacp'])
+    nro=ROOT/'dist/flufinx2-game.nro';nro.parent.mkdir(exist_ok=True)
     run([sdk/f'tools/bin/elf2nro{EXE}',elf,nro,f'--nacp={build}/app.nacp',f'--icon={sdk.as_posix()}/libounce/default_icon.jpg'])
     run([sys.executable,ROOT/'tools/verify_switch2_package.py',nro,link_map]);print(nro)
 if __name__=='__main__':main()

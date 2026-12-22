@@ -60,7 +60,7 @@ def prepare() -> Path:
     _patch(
         rt / "nx2.h",
         '#define NX2_TOOL "nx2-flow"',
-        '#define NX2_TOOL "switch/n-launcher"\n'
+        '#define NX2_TOOL "switch/flufinx2"\n'
         "extern const char *nl_sw1_keys_arg;\n"
         "extern const char *nl_sw1_update_arg;\n"
         "extern const char *nl_sw1_compat_dir;\n"
@@ -102,17 +102,17 @@ def prepare() -> Path:
     _patch(
         rt / "main.c",
         'FILE *next = fopen("sdmc:/nx2-flow/next.txt", "r");',
-        'FILE *next = fopen("sdmc:/switch/n-launcher/next.txt", "r");',
+        'FILE *next = fopen("sdmc:/switch/flufinx2/next.txt", "r");',
     )
     _patch(
         rt / "main.c",
         'nx2_log("[nx2] nx2-flow game loader %s, started by %s\\n"',
-        'nx2_log("[nx2] N Launcher SW1 Direct %s, started by %s\\n"',
+        'nx2_log("[nx2] FluFiNX2 SW1 Direct %s, started by %s\\n"',
     )
     _patch(
         rt / "main.c",
         "no NUP file was named: this program is started by nx2-flow's menu",
-        "no game file was named: this program is started by N Launcher",
+        "no game file was named: this program is started by FluFiNX2",
     )
 
     # 3. log.c: ensure sdmc:/switch exists before sdmc:/switch/n-launcher.
@@ -123,7 +123,7 @@ def prepare() -> Path:
     )
 
     # 4. rom.c: use /switch/n-launcher/none and disable cross-title fallback to unrelated folders.
-    _patch(rt / "rom.c", '#define NX2_HOME "/nx2-flow/none"', '#define NX2_HOME "/switch/n-launcher/none"')
+    _patch(rt / "rom.c", '#define NX2_HOME "/nx2-flow/none"', '#define NX2_HOME "/switch/flufinx2/none"')
 
     # 5. nsp.c: support split folders (00, 01, ...) for sibling updates/DLCs, explicit update/DLC args, and path bounds.
     _patch(
@@ -208,7 +208,7 @@ def prepare() -> Path:
     _patch(
         rt / "game.c",
         'static char home[40] = "/nx2-flow/unknown";',
-        'static char home[64] = "/switch/n-launcher/unknown";',
+        'static char home[64] = "/switch/flufinx2/unknown";',
     )
     _patch(
         rt / "game.c",
@@ -217,6 +217,7 @@ def prepare() -> Path:
         "        if (!kpath || !kpath[0]) {\n"
         '            FILE *kf = fopen("sdmc:/switch/prod.keys", "rb");\n'
         '            if (kf) fclose(kf), kpath = "sdmc:/switch/prod.keys";\n'
+        '            else if ((kf = fopen("sdmc:/switch/flufinx2/prod.keys", "rb"))) fclose(kf), kpath = "sdmc:/switch/flufinx2/prod.keys";\n'
         '            else kpath = "sdmc:/switch/n-launcher/prod.keys";\n'
         "        }\n"
         "        if (nx2_nsp_build(path, kpath, &nup.toc, &nup.toc_size, &nup.npackages, &nup.size)) return -1;",
@@ -285,14 +286,14 @@ def prepare() -> Path:
         rt / "game.c",
         '    strcpy(home, "/nx2-flow/"), strcat(home, nx2_game_id);\n'
         '    mkdir("sdmc:/nx2-flow", 0777);',
-        '    strcpy(home, "/switch/n-launcher/"), strcat(home, nx2_game_id);\n'
+        '    strcpy(home, "/switch/flufinx2/"), strcat(home, nx2_game_id);\n'
         '    mkdir("sdmc:/switch", 0777);\n'
-        '    mkdir("sdmc:/switch/n-launcher", 0777);',
+        '    mkdir("sdmc:/switch/flufinx2", 0777);',
     )
     _patch(
         rt / "game.c",
         '                "LayeredFS, in place of a title, from nx2-flow\'s menu\\n", (u64)(bits32 & 0xFF));',
-        '                "LayeredFS from N Launcher\\n", (u64)(bits32 & 0xFF));',
+        '                "LayeredFS from FluFiNX2\\n", (u64)(bits32 & 0xFF));',
     )
     _patch(
         rt / "game.c",
@@ -344,9 +345,9 @@ def prepare() -> Path:
         "            nx2_module_count++;\n"
         "        }",
         '        static const char *const compat[] = {"compat0", "compat1", "compat2"};\n'
-        '        const char *roots[4] = {nl_sw1_compat_dir, "sdmc:/switch/n-launcher/compat", "sdmc:/nx2-flow/compat", "sdmc:/switch/nx2-brerun/compat"};\n'
+        '        const char *roots[5] = {nl_sw1_compat_dir, "sdmc:/switch/flufinx2/compat", "sdmc:/switch/n-launcher/compat", "sdmc:/nx2-flow/compat", "sdmc:/switch/nx2-brerun/compat"};\n'
         "        const char *chosen_root = NULL;\n"
-        "        for (u32 r = 0; r < 4 && !chosen_root; r++) {\n"
+        "        for (u32 r = 0; r < 5 && !chosen_root; r++) {\n"
         "            if (!roots[r] || !roots[r][0]) continue;\n"
         "            int ok = 1;\n"
         "            for (u32 j = 0; j < 3 && ok; j++) {\n"
@@ -359,7 +360,7 @@ def prepare() -> Path:
         "            if (ok) chosen_root = roots[r];\n"
         "        }\n"
         "        if (!chosen_root) {\n"
-        '            nx2_log("[game] Switch 1 compat modules (compat0..2) not found in sdmc:/switch/n-launcher/compat\\n");\n'
+        '            nx2_log("[game] Switch 1 compat modules (compat0..2) not found in sdmc:/switch/flufinx2/compat\\n");\n'
         "            return -1;\n"
         "        }\n"
         '        nx2_log("[game] loading Switch 1 compat modules from %s\\n", chosen_root);\n'
@@ -376,7 +377,7 @@ def prepare() -> Path:
     _patch(
         rt / "game.c",
         'FILE *m = fopen("sdmc:/nx2-flow/menu.cfg", "r");',
-        'FILE *m = fopen("sdmc:/switch/n-launcher/menu.cfg", "r");',
+        'FILE *m = fopen("sdmc:/switch/flufinx2/menu.cfg", "r");',
     )
     # RomFS mods: honor N Launcher's mods_enabled=<name1>|<name2> (with romfs/ or flat fallback) and mods=0/off.
     _patch(
@@ -442,7 +443,7 @@ def prepare() -> Path:
         '                nx2_log("[overlay] game.cfg says mode=%s\\n", rate);\n'
         '            } else {\n'
         '                if (nl_sw1_mode_arg && nl_sw1_mode_arg[0]) snprintf(rate, sizeof rate, "%s", nl_sw1_mode_arg);\n'
-        '                else setting_in("sdmc:/switch/n-launcher/menu.cfg", "sw1_console_mode", rate, sizeof rate);\n'
+        '                else setting_in("sdmc:/switch/flufinx2/menu.cfg", "sw1_console_mode", rate, sizeof rate);\n'
         '                nx2_mode_forced = !strcmp(rate, "docked") ? 2 : !strcmp(rate, "handheld") ? 1 : 0;\n'
         '                if (nx2_mode_forced) nx2_log("[overlay] global setting says mode=%s\\n", rate);\n'
         '            }',
@@ -464,7 +465,7 @@ def prepare() -> Path:
         "        } else {\n"
         '            setting("language", lang, sizeof lang);\n'
         "            if (!lang[0]) {\n"
-        '                setting_in("sdmc:/switch/n-launcher/menu.cfg", "game_language", lang, sizeof lang);\n'
+        '                setting_in("sdmc:/switch/flufinx2/menu.cfg", "game_language", lang, sizeof lang);\n'
         '                from = "menu.cfg";\n'
         "            }\n"
         "        }",
@@ -475,8 +476,8 @@ def prepare() -> Path:
         rt / "nvnwatch.c",
         '    const float tw = text_w("nx2-flow loader", 22);\n'
         '    text(c, W - 64 - tw, 36, 22, "nx2-flow loader", C_DIM, C_BACK);',
-        '    const float tw = text_w("N Launcher SW1", 22);\n'
-        '    text(c, W - 64 - tw, 36, 22, "N Launcher SW1", C_DIM, C_BACK);',
+        '    const float tw = text_w("FluFiNX2 SW1", 22);\n'
+        '    text(c, W - 64 - tw, 36, 22, "FluFiNX2 SW1", C_DIM, C_BACK);',
     )
 
     # 8. menu/source/compat_core.{h,c}: expose NSO header builder and allow decoder-only Zstd build (Alternative 1).

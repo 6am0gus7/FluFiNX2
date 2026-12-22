@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""MTP transport backend for N Launcher PC Prep.
+"""MTP transport backend for FluFiNX2 PC Prep.
 
 Supports:
   - Linux KDE: `kioclient` / `kioclient5` (`mtp:/<Device>/<Storage>/...`)
@@ -329,8 +329,8 @@ Write-Output "$cap|$free"
 
 def inspect_mtp_sd(base_uri: str, cache_dir: pathlib.Path) -> dict:
     """Reads menu.cfg games folder, storage capacity, and caches prod.keys from the Switch over MTP."""
-    games_dir = "/switch/n-launcher/input"
-    cfg_raw = read_mtp_file(base_uri, "switch/n-launcher/menu.cfg")
+    games_dir = "/switch/flufinx2/input"
+    cfg_raw = read_mtp_file(base_uri, "switch/flufinx2/menu.cfg")
     if cfg_raw:
         for line in cfg_raw.decode("utf-8", errors="replace").splitlines():
             line = line.strip()
@@ -342,7 +342,7 @@ def inspect_mtp_sd(base_uri: str, cache_dir: pathlib.Path) -> dict:
                 break
 
     cached_keys = ""
-    for rel in ("switch/prod.keys", "switch/n-launcher/prod.keys"):
+    for rel in ("switch/prod.keys", "switch/flufinx2/prod.keys", "switch/n-launcher/prod.keys"):
         raw = read_mtp_file(base_uri, rel)
         if raw and b"header_key" in raw.lower():
             cache_dir.mkdir(parents=True, exist_ok=True)
@@ -358,7 +358,7 @@ def inspect_mtp_sd(base_uri: str, cache_dir: pathlib.Path) -> dict:
         "fs_type": "mtp",
         "is_mtp": True,
         # Over MTP we cannot probe raw FAT32 vs exFAT magic directly; default to FAT32-safe
-        # (<4 GiB split parts work seamlessly on BOTH FAT32 and exFAT in N Launcher + kaiHEN).
+        # (<4 GiB split parts work seamlessly on BOTH FAT32 and exFAT in FluFiNX2 + kaiHEN).
         "is_fat32": True,
         "free_bytes": free_bytes,
         "total_bytes": total_bytes,
@@ -551,8 +551,8 @@ def choose_staging_root(source_path: pathlib.Path, needed_bytes: int) -> pathlib
     src_parent = source_path.parent if source_path.is_file() else source_path.parent
     if src_parent.exists():
         candidates.append(src_parent / ".nx2prep-staging")
-    # 2) User cache directory (~/.cache/n-launcher-prep/staging)
-    candidates.append(pathlib.Path.home() / ".cache" / "n-launcher-prep" / "staging")
+    # 2) User cache directory (~/.cache/flufinx2-prep/staging)
+    candidates.append(pathlib.Path.home() / ".cache" / "flufinx2-prep" / "staging")
 
     best: pathlib.Path | None = None
     best_free = -1
@@ -568,7 +568,7 @@ def choose_staging_root(source_path: pathlib.Path, needed_bytes: int) -> pathlib
         except OSError:
             continue
     if best is None:
-        best = pathlib.Path.home() / ".cache" / "n-launcher-prep" / "staging"
+        best = pathlib.Path.home() / ".cache" / "flufinx2-prep" / "staging"
     if needed_bytes > 0 and best_free >= 0 and best_free < needed_bytes:
         # Still return the largest-free candidate; nx2-prep will report clear error if space runs out
         pass

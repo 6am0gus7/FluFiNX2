@@ -244,7 +244,7 @@ class PcToolTests(unittest.TestCase):
 
     def test_fs_info_and_menu_cfg(self) -> None:
         sd = self.root / "sd"
-        cfg = sd / "switch" / "n-launcher" / "menu.cfg"
+        cfg = sd / "switch" / "flufinx2" / "menu.cfg"
         cfg.parent.mkdir(parents=True)
         cfg.write_text("games=/games/sw2\nlanguage=es\n", encoding="utf-8")
         info = run_prep("fs-info", str(sd))
@@ -356,9 +356,9 @@ class PcToolTests(unittest.TestCase):
         self.assertFalse(done_exfat["split_fat32"])
         out_nup = pathlib.Path(done_exfat["output_path"])
         self.assertTrue(out_nup.is_file())
-        self.assertTrue((sd_exfat / "switch" / "n-launcher" / "cache" / "0400ee0000005000.jpg").is_file())
+        self.assertTrue((sd_exfat / "switch" / "flufinx2" / "cache" / "0400ee0000005000.jpg").is_file())
 
-        # Verify repacked NUP with N Launcher's own probe AND inspect (0 Zstd large files left!)
+        # Verify repacked NUP with FluFiNX2's own probe AND inspect (0 Zstd large files left!)
         if PROBE.is_file():
             pr = subprocess.run([str(PROBE), str(out_nup), "--prepare"], capture_output=True, text=True, check=True)
             self.assertIn(nso_sha, pr.stdout)
@@ -407,11 +407,11 @@ class PcToolTests(unittest.TestCase):
         sd.mkdir()
         done = run_prep("install", str(src), "--sd", str(sd), "--mode", "auto", "--fs", "fat32", "--part-size", "32768")
         self.assertEqual(done["mode"], "layeredfs")
-        game_dir = sd / "switch" / "n-launcher" / "0400ff0000006000" / "game"
+        game_dir = sd / "switch" / "flufinx2" / "0400ff0000006000" / "game"
         self.assertTrue((game_dir / "exefs" / "main").is_file())
         self.assertTrue((game_dir / "exefs" / "sdk.stub").is_file())
         self.assertTrue((game_dir / "icon.jpg").is_file())
-        self.assertTrue((sd / "switch" / "n-launcher" / "cache" / "0400ff0000006000.jpg").is_file())
+        self.assertTrue((sd / "switch" / "flufinx2" / "cache" / "0400ff0000006000.jpg").is_file())
         self.assertTrue((game_dir / "romfs.bin").is_dir())
         self.assertTrue((game_dir / "romfs.bin" / "00").is_file())
 
@@ -424,7 +424,7 @@ class PcToolTests(unittest.TestCase):
         self.assertIn("special_svcs=bt", info_txt)
 
         # Verify game.cfg has force_lfs=1 for 04... Switch 2 title in LayeredFS mode
-        gcfg = (sd / "switch" / "n-launcher" / "0400ff0000006000" / "game.cfg").read_text(encoding="utf-8")
+        gcfg = (sd / "switch" / "flufinx2" / "0400ff0000006000" / "game.cfg").read_text(encoding="utf-8")
         self.assertIn("force_lfs=1", gcfg)
 
     def test_layeredfs_nup_extracts_embedded_aocs(self) -> None:
@@ -477,7 +477,7 @@ class PcToolTests(unittest.TestCase):
         self.assertEqual(done["mode"], "layeredfs")
         self.assertEqual(done["dlcs_installed"], 2)
 
-        aoc_root = sd / "switch" / "n-launcher" / "0400dd0000008000" / "aoc"
+        aoc_root = sd / "switch" / "flufinx2" / "0400dd0000008000" / "aoc"
         self.assertTrue((aoc_root / "0001" / "00").is_file())
         self.assertTrue((aoc_root / "0001" / ".ok").is_file())
         self.assertTrue((aoc_root / "0063" / "00").is_file())
@@ -555,19 +555,19 @@ class PcToolTests(unittest.TestCase):
 
         # Verify defense-in-depth save protection guard
         for protected in (
-            "switch/n-launcher/0400aa0000008001/save",
-            "switch/n-launcher/0400aa0000008001/save/slot0.sav",
-            "switch/n-launcher/0100bb0000000000/lfs-save",
-            "switch/n-launcher/0100bb0000000000/lfs-save.bak",
+            "switch/flufinx2/0400aa0000008001/save",
+            "switch/flufinx2/0400aa0000008001/save/slot0.sav",
+            "switch/flufinx2/0100bb0000000000/lfs-save",
+            "switch/flufinx2/0100bb0000000000/lfs-save.bak",
             "nx2/.donor-saves/0400cc000000e000",
-            "switch/n-launcher/0400aa0000008001",
-            "switch/n-launcher",
+            "switch/flufinx2/0400aa0000008001",
+            "switch/flufinx2",
         ):
             self.assertTrue(sd_manager.is_protected_save_path(protected), protected)
 
         sd = self.root / "sd_mgr"
         games_dir = sd / "Games" / "Switch2"
-        nl_dir = sd / "switch" / "n-launcher"
+        nl_dir = sd / "switch" / "flufinx2"
         cache_dir = nl_dir / "cache"
         content_dir = nl_dir / "content"
         games_dir.mkdir(parents=True)
@@ -641,7 +641,7 @@ class PcToolTests(unittest.TestCase):
         (donor_dir / "romfs.bin").write_bytes(b"R" * 8192)
         (sd / "nx2-flow").mkdir(parents=True)
         (sd / "nx2-flow" / ".layered").write_text(
-            f"nx2-flow layered 1\nhome\tsdmc:/switch/n-launcher/{lfs_tid}/game\nfolder\t0400cc000000e000\nsaves\t0\n",
+            f"nx2-flow layered 1\nhome\tsdmc:/switch/flufinx2/{lfs_tid}/game\nfolder\t0400cc000000e000\nsaves\t0\n",
             encoding="utf-8",
         )
 
@@ -658,8 +658,8 @@ class PcToolTests(unittest.TestCase):
         self.assertTrue(g1.is_lz4b)
         self.assertTrue(g1.has_save)
         self.assertEqual(g1.exclusive_cache_count, 1)
-        self.assertIn(f"switch/n-launcher/content/{excl_sha}", g1.delete_paths)
-        self.assertNotIn(f"switch/n-launcher/content/{shared_sha}", g1.delete_paths)
+        self.assertIn(f"switch/flufinx2/content/{excl_sha}", g1.delete_paths)
+        self.assertNotIn(f"switch/flufinx2/content/{shared_sha}", g1.delete_paths)
 
         glfs = by_tid[lfs_tid]
         self.assertEqual(glfs.mode, "layeredfs")
@@ -691,7 +691,7 @@ class PcToolTests(unittest.TestCase):
         (lfs_dir / "game").mkdir(parents=True)
         donor_dir.mkdir(parents=True)
         (sd / "nx2-flow" / ".layered").write_text(
-            f"nx2-flow layered 1\nhome\tsdmc:/switch/n-launcher/{lfs_tid}/game\nfolder\t0400cc000000e000\nsaves\t1\n",
+            f"nx2-flow layered 1\nhome\tsdmc:/switch/flufinx2/{lfs_tid}/game\nfolder\t0400cc000000e000\nsaves\t1\n",
             encoding="utf-8",
         )
         summary2 = sd_manager.scan_installed_games(str(sd), EXE, icon_cache)

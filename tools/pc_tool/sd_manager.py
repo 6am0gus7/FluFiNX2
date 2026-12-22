@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Installed-games scanner and save-preserving uninstaller for N Launcher PC Prep.
+"""Installed-games scanner and save-preserving uninstaller for FluFiNX2 PC Prep.
 
 Works identically on:
   - Local mounted Switch SD cards (and GNOME GVFS MTP mounts)
@@ -37,10 +37,12 @@ _PROTECTED_ROOTS = frozenset({
     "",
     ".",
     "switch",
+    "switch/flufinx2",
+    "switch/flufinx2/compat",
+    "switch/flufinx2/cache",
+    "switch/flufinx2/content",
+    "switch/flufinx2/logs",
     "switch/n-launcher",
-    "switch/n-launcher/cache",
-    "switch/n-launcher/content",
-    "switch/n-launcher/logs",
     "kaihen",
     "kaihen/contents",
     "nx2",
@@ -60,7 +62,7 @@ def is_protected_save_path(rel_path: str) -> bool:
     if any(p in _PROTECTED_SEGMENTS for p in parts):
         return True
     # Protect bare <tid> directory itself from recursive deletion (only delete it if proven empty)
-    if len(parts) == 3 and parts[0] == "switch" and parts[1] == "n-launcher" and _HEX16_RE.match(parts[2]):
+    if len(parts) == 3 and parts[0] == "switch" and parts[1] in ("flufinx2", "n-launcher") and _HEX16_RE.match(parts[2]):
         return True
     return False
 
@@ -75,7 +77,7 @@ class InstalledGame:
     extra_info: str = ""
     size_bytes: int = 0
     split_parts: int = 0
-    primary_rel: str = ""  # e.g. "Games/Switch2/XC2.nup" or "switch/n-launcher/<tid>/game"
+    primary_rel: str = ""  # e.g. "Games/Switch2/XC2.nup" or "switch/flufinx2/<tid>/game"
     delete_paths: list[str] = field(default_factory=list)
     preserved_saves: list[str] = field(default_factory=list)
     active_in_donor: str = ""  # donor tid if mounted in kaihen/contents/<donor>
@@ -85,7 +87,7 @@ class InstalledGame:
     exclusive_cache_bytes: int = 0
     dlc_count: int = 0
     is_lz4b: bool = False
-    tid_dir_rel: str = ""      # e.g. "switch/n-launcher/<tid>" for optional empty-dir cleanup
+    tid_dir_rel: str = ""      # e.g. "switch/flufinx2/<tid>" for optional empty-dir cleanup
 
     @property
     def has_save(self) -> bool:
@@ -95,7 +97,7 @@ class InstalledGame:
 @dataclass
 class ScanSummary:
     games: list[InstalledGame] = field(default_factory=list)
-    games_dir: str = "switch/n-launcher/input"
+    games_dir: str = "switch/flufinx2/input"
     content_cache_count: int = 0
     total_bytes: int = 0
 
@@ -238,7 +240,7 @@ def _parse_kv_text(raw: bytes | None) -> dict[str, str]:
 
 
 def _parse_library_v2(raw: bytes | None) -> dict[str, dict[str, str | int]]:
-    """Parses N Launcher's `/switch/n-launcher/cache/library_v2.txt` TSV cache."""
+    """Parses FluFiNX2's `/switch/flufinx2/cache/library_v2.txt` TSV cache."""
     entries: dict[str, dict[str, str | int]] = {}
     if not raw:
         return entries
@@ -348,7 +350,7 @@ def _ensure_icon(fs: _SdFs, tid: str, cache_dir: pathlib.Path, fallback_rel: str
         dst = cache_dir / f"sd_{tid}.jpg"
         if dst.is_file() and dst.stat().st_size > 0:
             return dst
-        raw = fs.read_bytes(f"switch/n-launcher/cache/{tid}.jpg")
+        raw = fs.read_bytes(f"switch/flufinx2/cache/{tid}.jpg")
         if raw and len(raw) > 16:
             dst.write_bytes(raw)
             return dst
@@ -376,28 +378,28 @@ def scan_installed_games(
     if progress_cb:
         progress_cb("menu.cfg")
 
-    mcfg = _parse_kv_text(fs.read_bytes("switch/n-launcher/menu.cfg"))
-    games_dir = mcfg.get("games", "/switch/n-launcher/input").replace("\\", "/").strip("/")
+    mcfg = _parse_kv_text(fs.read_bytes("switch/flufinx2/menu.cfg"))
+    games_dir = mcfg.get("games", "/switch/flufinx2/input").replace("\\", "/").strip("/")
     if not games_dir:
-        games_dir = "switch/n-launcher/input"
+        games_dir = "switch/flufinx2/input"
     summary.games_dir = games_dir
 
-    lib_map = _parse_library_v2(fs.read_bytes("switch/n-launcher/cache/library_v2.txt"))
+    lib_map = _parse_library_v2(fs.read_bytes("switch/flufinx2/cache/library_v2.txt"))
     active_layered = _parse_active_layered(fs.read_bytes("nx2-flow/.layered"))
     active_home = active_layered.get("home", "").replace("\\", "/")
     active_donor = active_layered.get("folder", "").strip()
     active_saves_flag = active_layered.get("saves", "0").strip()
     active_tid = ""
-    m_home = re.search(r"switch/n-launcher/([0-9a-fA-F]{16})/game", active_home)
+    m_home = re.search(r"switch/flufinx2/([0-9a-fA-F]{16})/game", active_home)
     if m_home:
         active_tid = m_home.group(1).lower()
 
-    # 1) Inspect /switch/n-launcher/ title folders (LayeredFS games, saves, Direct Load logs)
+    # 1) Inspect /switch/flufinx2/ title folders (LayeredFS games, saves, Direct Load logs)
     if progress_cb:
-        progress_cb("switch/n-launcher")
-    nl_entries = fs.list_dir("switch/n-launcher")
+        progress_cb("switch/flufinx2")
+    nl_entries = fs.list_dir("switch/flufinx2")
     if "content" in nl_entries:
-        content_entries = [c for c in fs.list_dir("switch/n-launcher/content") if _SHA256_RE.match(c.lower())]
+        content_entries = [c for c in fs.list_dir("switch/flufinx2/content") if _SHA256_RE.match(c.lower())]
         summary.content_cache_count = len(content_entries)
     else:
         content_entries = []
@@ -412,7 +414,7 @@ def scan_installed_games(
         tid = name.lower()
         if not _HEX16_RE.match(tid):
             continue
-        tid_rel = f"switch/n-launcher/{name}"
+        tid_rel = f"switch/flufinx2/{name}"
         children = set(fs.list_dir(tid_rel))
         tid_children[tid] = children
 
@@ -611,7 +613,7 @@ def scan_installed_games(
             direct_tids.add(tid)
 
         del_paths = [rel]
-        tid_rel = f"switch/n-launcher/{tid}" if tid else ""
+        tid_rel = f"switch/flufinx2/{tid}" if tid else ""
         if tid and tid not in layered_tids:
             ch = tid_children.get(tid, set())
             for f in ("running", "log.txt"):
@@ -660,7 +662,7 @@ def scan_installed_games(
             owners = hash_owners.get(cname.lower(), [])
             if len(owners) == 1:
                 owner = direct_games[owners[0]]
-                crel = f"switch/n-launcher/content/{cname}"
+                crel = f"switch/flufinx2/content/{cname}"
                 owner.delete_paths.append(crel)
                 owner.exclusive_cache_count += 1
                 owner.exclusive_cache_bytes += fs.local_dir_size(crel)
@@ -668,12 +670,12 @@ def scan_installed_games(
     # 4) Attach cache/<tid>.jpg to delete_paths ONLY when <tid> isn't shared across both modes
     for g in direct_games:
         if g.title_id and g.title_id not in layered_tids:
-            c_rel = f"switch/n-launcher/cache/{g.title_id}.jpg"
+            c_rel = f"switch/flufinx2/cache/{g.title_id}.jpg"
             if fs.stat(c_rel)[0]:
                 g.delete_paths.append(c_rel)
     for g in layered_games:
         if g.title_id and g.title_id not in direct_tids:
-            c_rel = f"switch/n-launcher/cache/{g.title_id}.jpg"
+            c_rel = f"switch/flufinx2/cache/{g.title_id}.jpg"
             if fs.stat(c_rel)[0]:
                 g.delete_paths.append(c_rel)
 
@@ -742,7 +744,7 @@ def update_installed_game_metadata(
         clean_title = " ".join(new_title.replace("\r", " ").replace("\n", " ").split()).strip()
         if not clean_title:
             raise ValueError("Title cannot be empty")
-        info_rel = f"switch/n-launcher/{tid}/game/info.txt"
+        info_rel = f"switch/flufinx2/{tid}/game/info.txt"
         raw = fs.read_bytes(info_rel)
         if raw is None:
             raise RuntimeError(f"Could not read /{info_rel}")
@@ -763,9 +765,9 @@ def update_installed_game_metadata(
     if new_icon_bytes:
         if not tid:
             raise RuntimeError("Cannot update cover art: game has no Title ID")
-        fs.write_bytes(f"switch/n-launcher/cache/{tid}.jpg", new_icon_bytes)
+        fs.write_bytes(f"switch/flufinx2/cache/{tid}.jpg", new_icon_bytes)
         if game.mode == "layeredfs":
-            fs.write_bytes(f"switch/n-launcher/{tid}/game/icon.jpg", new_icon_bytes)
+            fs.write_bytes(f"switch/flufinx2/{tid}/game/icon.jpg", new_icon_bytes)
         cache_dir.mkdir(parents=True, exist_ok=True)
         cached = cache_dir / f"{tid}.jpg"
         cached.write_bytes(new_icon_bytes)

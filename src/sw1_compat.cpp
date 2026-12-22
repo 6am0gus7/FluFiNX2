@@ -223,7 +223,8 @@ std::string find_compat_dir(const std::string& card_root) {
     const std::string base = (!card_root.empty() && card_root.back() == '/')
                                  ? card_root.substr(0, card_root.size() - 1)
                                  : card_root;
-    const std::string candidates[3] = {
+    const std::string candidates[4] = {
+        base + "/switch/flufinx2/compat",
         base + "/switch/n-launcher/compat",
         base + "/nx2-flow/compat",
         base + "/switch/nx2-brerun/compat",
@@ -251,9 +252,9 @@ bool extract_compat_from_pieces(const std::vector<CompatPiece>& pieces,
     if (found != COMPAT_MODULES) {
         error = english
                     ? "Switch 1 compatibility modules were not found in this host process.\n\n"
-                      "For first-time setup, close the current game, hold R while launching an installed original Switch 1 game to open hbmenu, then open N Launcher and try Direct again."
+                      "For first-time setup, close the current game, hold R while launching an installed original Switch 1 game to open hbmenu, then open FluFiNX2 and try Direct again."
                     : "Os módulos de compatibilidade do Switch 1 não foram encontrados neste processo host.\n\n"
-                      "Para a configuração inicial, feche o jogo atual, segure R ao abrir um jogo original de Switch 1 instalado para entrar no hbmenu, abra o N Launcher e tente Direct novamente.";
+                      "Para a configuração inicial, feche o jogo atual, segure R ao abrir um jogo original de Switch 1 instalado para entrar no hbmenu, abra o FluFiNX2 e tente Direct novamente.";
         if (why[0]) error += std::string("\n(") + why + ")";
         return false;
     }
@@ -355,7 +356,7 @@ bool ensure_compat_modules(const std::string& card_root,
     const std::string base = (!card_root.empty() && card_root.back() == '/')
                                  ? card_root.substr(0, card_root.size() - 1)
                                  : card_root;
-    const std::string dest = base + "/switch/n-launcher/compat";
+    const std::string dest = base + "/switch/flufinx2/compat";
     if (!extract_compat_from_pieces(pieces, std::filesystem::u8path(dest), progress, error, english)) {
         return false;
     }
@@ -380,7 +381,7 @@ std::string format_sw1_direct_arguments(const Sw1DirectArgs& req) {
     if (!valid_arg_value(req.loader) || !valid_arg_value(req.game_path) || !valid_arg_value(req.menu)) {
         throw std::runtime_error("Invalid Switch 1 Direct launch path");
     }
-    std::string args = "\"" + req.loader + "\" \"" + req.game_path + "\" \"menu=" + req.menu + "\" \"by=N Launcher\"";
+    std::string args = "\"" + req.loader + "\" \"" + req.game_path + "\" \"menu=" + req.menu + "\" \"by=FluFiNX2\"";
     if (!req.keys_path.empty()) {
         if (!valid_arg_value(req.keys_path)) throw std::runtime_error("Invalid prod.keys path");
         args += " \"keys=" + req.keys_path + "\"";

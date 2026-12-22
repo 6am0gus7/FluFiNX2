@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""N Launcher PC Prep — Drag-and-drop backup preparation tool for Switch 2.
+"""FluFiNX2 PC Prep — Drag-and-drop backup preparation tool for Switch 2.
 
 Reuses the native C++ engine (nx2-prep) to inspect .nup/.nsp/.xci/.nsz backups,
 auto-detect Direct Load vs LayeredFS and FAT32 vs exFAT, optionally repack large
@@ -47,7 +47,7 @@ import sd_manager  # noqa: E402
 
 STRINGS: dict[str, dict[str, str]] = {
     "es": {
-        "app_title": "N Launcher · PC Prep",
+        "app_title": "FluFiNX2 · PC Prep",
         "subtitle": "Arrastra tus backups (.nup, .nsp, .xci, .nsz o carpetas divididas) y prepáralos para tu Switch 2",
         "sd_label": "Destino (SD Switch 2):",
         "browse": "Elegir…",
@@ -119,15 +119,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "inst_donor_badge": "ACTIVO EN DONANTE",
         "inst_cache_excl": "+{n} caché ({size})",
         "inst_saves_footer": "Las partidas guardadas (save/, lfs-save/ y .donor-saves/) están protegidas y nunca se borran.",
-        "inst_blocked_donor_saves": "Abre N Launcher una vez en la consola para restaurar los datos del donante antes de borrar este juego.",
+        "inst_blocked_donor_saves": "Abre FluFiNX2 una vez en la consola para restaurar los datos del donante antes de borrar este juego.",
         "inst_confirm_title": "Confirmar eliminación",
         "inst_confirm_body": "¿Eliminar «{title}» ({size}) de la Switch?\n\nSe eliminarán:\n{del_list}\n\n{save_note}",
         "inst_confirm_saves_kept": "✓ Partidas guardadas que se conservarán intactas:\n{save_list}",
         "inst_confirm_no_saves": "✓ Las partidas guardadas nunca se modifican ni eliminan.",
         "edit_btn": "Editar",
         "edit_dialog_title": "Editar título y carátula",
-        "edit_title_label": "Título en N Launcher:",
-        "edit_title_direct_note": "En Carga directa (.nup), N Launcher lee el título del archivo; aquí puedes cambiar la carátula.",
+        "edit_title_label": "Título en FluFiNX2:",
+        "edit_title_direct_note": "En Carga directa (.nup), FluFiNX2 lee el título del archivo; aquí puedes cambiar la carátula.",
         "edit_cover_label": "Carátula (256×256 JPEG):",
         "edit_choose_cover": "Elegir imagen…",
         "edit_reset_cover": "Restaurar original",
@@ -141,7 +141,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "edit_drop_hint": "Puedes elegir o arrastrar una imagen (.png / .jpg / .webp)",
     },
     "en": {
-        "app_title": "N Launcher · PC Prep",
+        "app_title": "FluFiNX2 · PC Prep",
         "subtitle": "Drop your backups (.nup, .nsp, .xci, .nsz or split folders) and prepare them for Switch 2",
         "sd_label": "Target (Switch 2 SD):",
         "browse": "Browse…",
@@ -213,15 +213,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "inst_donor_badge": "MOUNTED IN DONOR",
         "inst_cache_excl": "+{n} cache ({size})",
         "inst_saves_footer": "Saved data (save/, lfs-save/, and .donor-saves/) is protected and never deleted.",
-        "inst_blocked_donor_saves": "Open N Launcher once on the console to restore donor saves before deleting this game.",
+        "inst_blocked_donor_saves": "Open FluFiNX2 once on the console to restore donor saves before deleting this game.",
         "inst_confirm_title": "Confirm deletion",
         "inst_confirm_body": "Delete “{title}” ({size}) from the Switch?\n\nWill be removed:\n{del_list}\n\n{save_note}",
         "inst_confirm_saves_kept": "✓ Saved data preserved untouched:\n{save_list}",
         "inst_confirm_no_saves": "✓ Saved data is never modified or deleted.",
         "edit_btn": "Edit",
         "edit_dialog_title": "Edit title & cover art",
-        "edit_title_label": "Title in N Launcher:",
-        "edit_title_direct_note": "For Direct Load (.nup), N Launcher reads the title from the archive; you can still customize its cover art here.",
+        "edit_title_label": "Title in FluFiNX2:",
+        "edit_title_direct_note": "For Direct Load (.nup), FluFiNX2 reads the title from the archive; you can still customize its cover art here.",
         "edit_cover_label": "Cover art (256×256 JPEG):",
         "edit_choose_cover": "Choose image…",
         "edit_reset_cover": "Restore original",
@@ -235,7 +235,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "edit_drop_hint": "Choose or drag an image (.png / .jpg / .webp)",
     },
     "pt": {
-        "app_title": "N Launcher · PC Prep",
+        "app_title": "FluFiNX2 · PC Prep",
         "subtitle": "Arraste seus backups (.nup, .nsp, .xci, .nsz ou pastas divididas) e prepare para o Switch 2",
         "sd_label": "Destino (SD Switch 2):",
         "browse": "Escolher…",
@@ -307,15 +307,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "inst_donor_badge": "ATIVO NO DOADOR",
         "inst_cache_excl": "+{n} cache ({size})",
         "inst_saves_footer": "Os saves (save/, lfs-save/ e .donor-saves/) são protegidos e nunca são excluídos.",
-        "inst_blocked_donor_saves": "Abra o N Launcher uma vez no console para restaurar os saves do doador antes de excluir este jogo.",
+        "inst_blocked_donor_saves": "Abra o FluFiNX2 uma vez no console para restaurar os saves do doador antes de excluir este jogo.",
         "inst_confirm_title": "Confirmar exclusão",
         "inst_confirm_body": "Excluir “{title}” ({size}) do Switch?\n\nSerá removido:\n{del_list}\n\n{save_note}",
         "inst_confirm_saves_kept": "✓ Saves preservados intactos:\n{save_list}",
         "inst_confirm_no_saves": "✓ Os saves nunca são modificados ou excluídos.",
         "edit_btn": "Editar",
         "edit_dialog_title": "Editar título e capa",
-        "edit_title_label": "Título no N Launcher:",
-        "edit_title_direct_note": "No Loader direto (.nup), o N Launcher lê o título do arquivo; você ainda pode trocar a capa aqui.",
+        "edit_title_label": "Título no FluFiNX2:",
+        "edit_title_direct_note": "No Loader direto (.nup), o FluFiNX2 lê o título do arquivo; você ainda pode trocar a capa aqui.",
         "edit_cover_label": "Capa (256×256 JPEG):",
         "edit_choose_cover": "Escolher imagem…",
         "edit_reset_cover": "Restaurar original",
@@ -440,7 +440,7 @@ def default_settings_path() -> pathlib.Path:
         base = pathlib.Path.home() / "Library" / "Application Support"
     else:
         base = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or (pathlib.Path.home() / ".config"))
-    return base / "n-launcher-prep" / "settings.json"
+    return base / "flufinx2-prep" / "settings.json"
 
 
 def load_gui_settings(path: pathlib.Path | None = None) -> dict[str, Any]:
@@ -578,7 +578,7 @@ class QueueItem:
 
 
 def prepare_cover_jpeg_from_image(img: QtGui.QImage, dst_path: pathlib.Path, size: int = 256) -> bool:
-    """Converts a QImage into a square 256x256 JPEG cover for N Launcher."""
+    """Converts a QImage into a square 256x256 JPEG cover for FluFiNX2."""
     if img.isNull():
         return False
     w, h = img.width(), img.height()
@@ -608,7 +608,7 @@ def prepare_cover_jpeg_from_image(img: QtGui.QImage, dst_path: pathlib.Path, siz
 
 
 def prepare_cover_jpeg(src_path: pathlib.Path, dst_path: pathlib.Path, size: int = 256) -> bool:
-    """Converts any Qt-supported image file into a square 256x256 JPEG cover for N Launcher."""
+    """Converts any Qt-supported image file into a square 256x256 JPEG cover for FluFiNX2."""
     return prepare_cover_jpeg_from_image(QtGui.QImage(str(src_path)), dst_path, size)
 
 
@@ -749,7 +749,7 @@ class InstallWorker(QtCore.QThread):
         fs_mode: str,
         repack_mode: str,
         keys: str,
-        mtp_games_dir: str = "/switch/n-launcher/input",
+        mtp_games_dir: str = "/switch/flufinx2/input",
     ):
         super().__init__()
         self.exe = exe
@@ -758,7 +758,7 @@ class InstallWorker(QtCore.QThread):
         self.fs_mode = fs_mode
         self.repack_mode = repack_mode
         self.keys = keys
-        self.mtp_games_dir = mtp_games_dir or "/switch/n-launcher/input"
+        self.mtp_games_dir = mtp_games_dir or "/switch/flufinx2/input"
         self._cancel = False
         self._proc: subprocess.Popen[str] | None = None
         self._mtp_proc: list[subprocess.Popen[bytes] | None] = [None]
@@ -923,7 +923,7 @@ class InstallWorker(QtCore.QThread):
                             mtp_backend.upload_single_file_to_mtp(
                                 eff_icon,
                                 self.sd_target,
-                                f"switch/n-launcher/cache/{item.info['title_id']}.jpg",
+                                f"switch/flufinx2/cache/{item.info['title_id']}.jpg",
                                 lambda *_a: None,
                                 lambda: self._cancel,
                                 self._mtp_proc,
@@ -1930,7 +1930,7 @@ class MainWindow(QtWidgets.QMainWindow):
             fs_sel = str(self.fs_combo.currentData())
             self.fs_pill.setText(self.tr_s("mtp_exfat_tag") if fs_sel == "exfat" else self.tr_s("mtp_fat32_tag"))
             self.sd_info_lbl.setText(
-                self.tr_s("mtp_info", games=self.fs_info.get("games_dir", "/switch/n-launcher/input"))
+                self.tr_s("mtp_info", games=self.fs_info.get("games_dir", "/switch/flufinx2/input"))
             )
             return
         if self.fs_info.get("is_fat32"):
@@ -1942,7 +1942,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tr_s(
                 "free_space",
                 free=human_size(free),
-                games=self.fs_info.get("games_dir", "/switch/n-launcher/input"),
+                games=self.fs_info.get("games_dir", "/switch/flufinx2/input"),
             )
         )
 
@@ -2324,7 +2324,7 @@ class MainWindow(QtWidgets.QMainWindow):
             str(self.fs_combo.currentData()),
             str(self.lz4b_combo.currentData()),
             self.keys_edit.text().strip(),
-            str(self.fs_info.get("games_dir", "/switch/n-launcher/input")),
+            str(self.fs_info.get("games_dir", "/switch/flufinx2/input")),
         )
         self.install_worker.item_progress.connect(self._on_install_progress)
         self.install_worker.item_done.connect(self._on_install_item_done)
@@ -2696,7 +2696,7 @@ class MainWindow(QtWidgets.QMainWindow):
 def main() -> int:
     exe = build_pc_tool.build()
     app = QtWidgets.QApplication(sys.argv)
-    app.setApplicationName("N Launcher PC Prep")
+    app.setApplicationName("FluFiNX2 PC Prep")
     win = MainWindow(exe)
     # Allow passing files/folders directly via CLI / OS drag-onto-script
     cli_paths = [pathlib.Path(a) for a in sys.argv[1:] if pathlib.Path(a).exists()]

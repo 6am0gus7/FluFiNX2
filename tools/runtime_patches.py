@@ -17,7 +17,7 @@ def patch_runtime(out):
         p=out/'loader/runtime'/file;s=p.read_text(encoding='utf-8')
         if s.count(before)!=1:raise RuntimeError(f'Runtime patch no longer applies: {file}: {before[:70]}')
         p.write_text(s.replace(before,after),encoding='utf-8',newline='\n')
-    patch('nx2.h','#define NX2_TOOL "nx2-flow"','#define NX2_TOOL "switch/n-launcher"\nextern u64 nl_game_lang;')
+    patch('nx2.h','#define NX2_TOOL "nx2-flow"','#define NX2_TOOL "switch/flufinx2"\nextern u64 nl_game_lang;')
     patch('game.c','#include "nx2.h"','#include "nx2.h"\nint nl_input_open(const char*);\nu64 nl_input_size(void);\nu32 nl_input_read(u64,void*,u64);\nint nl_cache_open(const u8*,u64);\nu32 nl_cache_read(u32,u64,void*,u64);')
     p=out/'loader/runtime/game.c';s=p.read_text(encoding='utf-8')
     a=s.index('    return nx2_fs_read_parts',s.index('static u32 nup_read'));b=s.index('\n}\n',a)
@@ -34,7 +34,7 @@ def patch_runtime(out):
     # The optional single-file benchmark bypasses the shared reader; do not enable it in our loader.
     a=s.index('static void read_test(void)');b=s.index('// How far the loader',a)
     s=s[:a]+'static void read_test(void) {} // diagnostic benchmark omitted; all payload reads go through Input.\n\n'+s[b:]
-    s=s.replace('"/nx2-flow/unknown"','"/switch/n-launcher/unknown"').replace('strcpy(home, "/nx2-flow/")','strcpy(home, "/switch/n-launcher/")').replace('mkdir("sdmc:/nx2-flow", 0777);','mkdir("sdmc:/switch/n-launcher", 0777);')
+    s=s.replace('"/nx2-flow/unknown"','"/switch/flufinx2/unknown"').replace('strcpy(home, "/nx2-flow/")','strcpy(home, "/switch/flufinx2/")').replace('mkdir("sdmc:/nx2-flow", 0777);','mkdir("sdmc:/switch/flufinx2", 0777);')
     # Cached main-RomFS files (>64 MiB compressed) become kind 3 and never pass through the whole-file RAM unpacker.
     before='    {  // (files kept packed: the thread that unpacks them as they are read, across the game and its add-ons)'
     if s.count(before)!=1:raise RuntimeError('Runtime patch no longer applies: game.c unpacker anchor')
@@ -44,7 +44,7 @@ def patch_runtime(out):
         const u8 *sha=NULL;
         for(u64 f=0;f<nup.nfiles;f++)if(nup_file(f).at==e->at){sha=nup.files+0x50*f+32;break;}
         const int cached=sha?nl_cache_open(sha,e->size):-1;
-        if(cached<0){nx2_log("[nlauncher] large-file cache missing/invalid; prepare this NUP in N Launcher first\\n");return -1;}
+        if(cached<0){nx2_log("[flufinx2] large-file cache missing/invalid; prepare this NUP in FluFiNX2 first\\n");return -1;}
         e->kind=3;e->at=(u64)cached;
     }
 '''+before)
@@ -769,5 +769,5 @@ static void apply_rela(const Nx2Module *m, const Rela *r, u64 count) {''')
                 if (mine) v = mine, overridden++;''')
     # Both fallback and normal return paths point to our app, without changing activation.
     for p in (out/'loader/runtime').glob('*.c'):
-        s=p.read_text(encoding='utf-8');s=s.replace('sdmc:/switch/nx2-flow/nx2-flow.nro','sdmc:/switch/n-launcher/n-launcher.nro').replace('sdmc:/nx2-flow/next.txt','sdmc:/switch/n-launcher/next.txt')
+        s=p.read_text(encoding='utf-8');s=s.replace('sdmc:/switch/nx2-flow/nx2-flow.nro','sdmc:/switch/flufinx2/flufinx2.nro').replace('sdmc:/nx2-flow/next.txt','sdmc:/switch/flufinx2/next.txt')
         p.write_text(s,encoding='utf-8',newline='\n')

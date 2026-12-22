@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
 
     // 3. Clean extraction writes raw NSO0 compat0..2.nso, verifies SHA-256 readback and distinct Build IDs.
     const fs::path card = root / "card";
-    const fs::path compat_dir = card / "switch/n-launcher/compat";
+    const fs::path compat_dir = card / "switch/flufinx2/compat";
     {
         auto m0 = make_module("nnCompatTrampoline", 0xA1, false);
         auto m1 = make_module("nnCompatThin", 0xB2, false);
@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
             assert(!info.compressed);
             assert(info.nso_size == 0x100 + 0x1000 + 0x1000 + 0x800);
         }
-        assert(nx2link::find_compat_dir(card.string()) == (card.string() + "/switch/n-launcher/compat"));
+        assert(nx2link::find_compat_dir(card.string()) == (card.string() + "/switch/flufinx2/compat"));
     }
 
     // 4. Duplicate Build IDs or truncated NSO must be rejected by compat_dir_valid.
@@ -213,20 +213,20 @@ int main(int argc, char** argv) {
     // 6. CLI argument formatting and injection rejection.
     {
         nx2link::Sw1DirectArgs a{};
-        a.loader = "sdmc:/switch/n-launcher/.runtime/n-launcher-sw1.nro";
+        a.loader = "sdmc:/switch/flufinx2/.runtime/flufinx2-sw1.nro";
         a.game_path = "sdmc:/Games/Game.nsp";
-        a.menu = "sdmc:/switch/n-launcher/n-launcher.nro";
+        a.menu = "sdmc:/switch/flufinx2/flufinx2.nro";
         a.keys_path = "sdmc:/switch/prod.keys";
         a.update_path = "sdmc:/Games/Update.nsp";
-        a.compat_dir = "sdmc:/switch/n-launcher/compat";
+        a.compat_dir = "sdmc:/switch/flufinx2/compat";
         a.game_lang = "es-419";
         a.console_mode = "docked";
         a.dlc_off = true;
         const std::string formatted = nx2link::format_sw1_direct_arguments(a);
-        assert(formatted.find("\"sdmc:/switch/n-launcher/.runtime/n-launcher-sw1.nro\"") == 0);
+        assert(formatted.find("\"sdmc:/switch/flufinx2/.runtime/flufinx2-sw1.nro\"") == 0);
         assert(formatted.find("\"keys=sdmc:/switch/prod.keys\"") != std::string::npos);
         assert(formatted.find("\"update=sdmc:/Games/Update.nsp\"") != std::string::npos);
-        assert(formatted.find("\"compat=sdmc:/switch/n-launcher/compat\"") != std::string::npos);
+        assert(formatted.find("\"compat=sdmc:/switch/flufinx2/compat\"") != std::string::npos);
         assert(formatted.find("dlc=off") != std::string::npos);
         assert(formatted.find("lang=es-419") != std::string::npos);
         assert(formatted.find("mode=docked") != std::string::npos);

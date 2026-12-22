@@ -12,6 +12,6 @@ try {
     if($LASTEXITCODE -ne 0){throw 'Switch 1 Direct runtime build failed'}
     $compiler=Join-Path $SdkRoot 'devkitA64/bin/aarch64-none-elf-g++.exe'
     & $Python tools/build_gui.py --compiler $compiler --sdk $SdkRoot --support $SupportRoot
-    if($LASTEXITCODE -ne 0){throw 'N Launcher GUI build failed'}
-    "$((Get-FileHash dist/n-launcher.nro -Algorithm SHA256).Hash.ToLowerInvariant())  n-launcher.nro" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+    if($LASTEXITCODE -ne 0){throw 'FluFiNX2 GUI build failed'}
+    "$((Get-FileHash dist/flufinx2.nro -Algorithm SHA256).Hash.ToLowerInvariant())  flufinx2.nro" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
 } finally {Pop-Location}

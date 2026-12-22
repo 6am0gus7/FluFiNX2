@@ -8,7 +8,7 @@
 
 namespace nlauncher {
 struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},zl{},zr{},up{},down{},left{},right{};};
-enum class Action {None, Launch, LaunchSw1, LaunchSw1Direct, ListDonors, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, StartMtp, StopMtp, Exit};
+enum class Action {None, Launch, LaunchSw1, LaunchSw1Direct, ListDonors, Inspect, Prepare, Probe, Logs, StartMtp, StopMtp, Exit};
 struct DonorEntry {std::uint64_t id{};std::string name;};
 struct ModEntry {std::string name;bool enabled{};};
 struct MtpView {
@@ -37,26 +37,20 @@ public:
     Request update(Keys keys);
     void draw(SwitchFrontend::Ui::Canvas& canvas);
     void report(std::string title,std::string detail,bool busy=false,float fraction=-1);
-    void offer_update(const std::string& version,uint64_t size);
-    void offer_restart();
     void open_donors(std::vector<DonorEntry> list);
     void open_mtp(const MtpView& view);
     void update_mtp(const MtpView& view);
     void close_mtp();
     bool in_mtp()const{return screen==Screen::Mtp;}
     bool mtp_stopping_requested()const{return mtp_stopping;}
-    void finish_auto_check(bool failed,bool canceled=false);
-    bool startup_updates_enabled()const{return automatic_updates;}
     bool is_english()const{return lang==nx2link::UiLang::En;}
     bool is_spanish()const{return lang==nx2link::UiLang::Es;}
     nx2link::UiLang language()const{return lang;}
-    bool beta_channel()const{return beta_updates;}
     bool allow_exploit_manual()const{return allow_exploit_donors;}
     bool auto_mtp_enabled()const{return auto_mtp;}
     std::string game_language_code()const;
     std::string sw1_console_mode_code()const;
     const char* tr(const char* pt,const char* en,const char* es)const{return nx2link::tr_for(lang,pt,en,es);}
-    bool begin_startup_check(Action requested,bool operation_active);
     bool in_library()const{return screen==Screen::Library;}
     void finish_job(std::string title,std::string detail);
     bool busy() const{return working;}
@@ -78,7 +72,7 @@ private:
     SwitchFrontend::Ui::Font font;
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
-    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings,Mtp} screen{Screen::Library};
+    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Settings,Mtp} screen{Screen::Library};
     int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},mods_cursor{},upd_cursor{},delete_cursor{},library_filter{},game_lang{},sw1_console_mode{},opt_sw1_console_mode{};
     std::string upd_picker{"/"};
     std::vector<std::string> upd_entries;
@@ -88,8 +82,8 @@ private:
     bool mtp_stopping{};
     std::string donor_reqs;
     std::uint64_t selected_donor{};
-    nx2link::MemoryProfile memory{};std::string update_version;uint64_t update_size{};
-    bool working{},cancel{},automatic_updates{true},startup_check_pending{true},beta_updates{},opt_sd_saves{true},opt_standin{true},opt_debug_log{},opt_sw1_direct{},allow_exploit_donors{},auto_mtp{true},update_check_failed{};unsigned opt_gpu_mb{};float progress{-1};
+    nx2link::MemoryProfile memory{};
+    bool working{},cancel{},opt_sd_saves{true},opt_standin{true},opt_debug_log{},opt_sw1_direct{},allow_exploit_donors{},auto_mtp{true};unsigned opt_gpu_mb{};float progress{-1};
     nx2link::UiLang lang{nx2link::UiLang::Pt};
     std::size_t message_scroll{};unsigned frames{};
 };

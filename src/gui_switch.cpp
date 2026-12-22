@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <switch.h>
 #include "gui.hpp"
-#include "nx2link/update.hpp"
-#include "nx2link/http.hpp"
 #include "nx2link/layout.hpp"
 #include "nx2link/version.hpp"
 #include "launch_trace.hpp"
@@ -89,9 +87,9 @@ bool copy_tree_horizon(const std::filesystem::path& src,const std::filesystem::p
 void install_embedded_nro(const char* name,const unsigned char* begin,const unsigned char* end){
     nlauncher::launch_trace("runtime.install.begin",name);
     namespace fs=std::filesystem;
-    fs::create_directories("sdmc:/switch/n-launcher/.runtime");
+    fs::create_directories("sdmc:/switch/flufinx2/.runtime");
     nlauncher::launch_trace("runtime.directory.ready");
-    const std::string base=std::string("sdmc:/switch/n-launcher/.runtime/")+name;
+    const std::string base=std::string("sdmc:/switch/flufinx2/.runtime/")+name;
     const fs::path final=base,temp=base+".tmp",old=base+".previous";
     auto size=static_cast<size_t>(reinterpret_cast<uintptr_t>(end)-reinterpret_cast<uintptr_t>(begin));
     nlauncher::launch_trace("runtime.embedded.ready",std::to_string(size));
@@ -104,12 +102,11 @@ void install_embedded_nro(const char* name,const unsigned char* begin,const unsi
     if(previous)fs::remove(old);
     nlauncher::launch_trace("runtime.install.ready",name);
 }
-void install_runtime(){install_embedded_nro("n-launcher-game.nro",nl_runtime_begin,nl_runtime_end);}
-void install_sw1_runtime(){install_embedded_nro("n-launcher-sw1.nro",nl_runtime_sw1_begin,nl_runtime_sw1_end);}
+void install_runtime(){install_embedded_nro("flufinx2-game.nro",nl_runtime_begin,nl_runtime_end);}
+void install_sw1_runtime(){install_embedded_nro("flufinx2-sw1.nro",nl_runtime_sw1_begin,nl_runtime_sw1_end);}
 struct Job {
     Thread thread{};std::mutex lock;std::atomic<bool> done{},cancel{};
-    nlauncher::Request request;std::string message,result;bool success{},automatic{},beta{};nx2link::UiLang lang{nx2link::UiLang::Pt};std::atomic<float> fraction{-1};
-    nx2link::UpdateManifest manifest;std::filesystem::path executable;bool newer{};
+    nlauncher::Request request;std::string message,result;bool success{};nx2link::UiLang lang{nx2link::UiLang::Pt};std::atomic<float> fraction{-1};
     nx2link::Sw1ExtractInfo sw1_info{};std::string sw1_home,sw1_data,sw1_saves,sw1_name,sw1_aoc;
     std::string sw1_direct_target,sw1_direct_keys,sw1_direct_compat,sw1_direct_update;
     void status(std::string s){std::lock_guard<std::mutex> guard(lock);message=std::move(s);}
@@ -265,20 +262,9 @@ void work(void* arg){
     try{
         const bool launching=job.request.action==nlauncher::Action::Launch||job.request.action==nlauncher::Action::LaunchSw1Direct;
         if(launching)nlauncher::launch_trace("worker.started");
-        std::filesystem::create_directories("sdmc:/switch/n-launcher/logs");
-        const bool updating=job.request.action==nlauncher::Action::CheckUpdate||job.request.action==nlauncher::Action::InstallUpdate;
-        log=std::fopen(updating?"sdmc:/switch/n-launcher/logs/update-operation.log":"sdmc:/switch/n-launcher/logs/menu-operation.log","wb");
-        auto fetch=[&](const std::string& url,const nx2link::UpdateSink& sink,uint64_t limit){nx2link::fetch_update_https(url,[&](const uint8_t* bytes,size_t n){if(job.cancel.load())throw std::runtime_error(job.tr("Atualização cancelada; aplicativo atual preservado","Update canceled; current application preserved","Actualización cancelada; se conservó la aplicación actual"));sink(bytes,n);},limit);};
-        if(job.request.action==nlauncher::Action::CheckUpdate){
-            const auto channel=job.beta?nx2link::UpdateChannel::Beta:nx2link::UpdateChannel::Stable;
-            job.status(job.beta?job.tr("Consultando build de testes (Beta) no GitHub…","Checking test build (Beta) on GitHub…","Consultando build de pruebas (Beta) en GitHub…"):job.tr("Consultando a versão pública no GitHub…","Checking public release on GitHub…","Consultando la versión pública en GitHub…"));
-            job.manifest=nx2link::check_update(fetch,channel);
-            job.newer=nx2link::update_available(job.manifest,NX2LINK_VERSION,job.executable,channel);
-            job.result=std::string(job.beta?job.tr("Você já usa o build beta mais recente: ","You are already on the latest beta build: ","Ya usas la compilación beta más reciente: "):job.tr("Você já usa a versão mais recente: ","You are already on the latest version: ","Ya usas la versión más reciente: "))+NX2LINK_VERSION;
-        }else if(job.request.action==nlauncher::Action::InstallUpdate){
-            const auto channel=job.beta?nx2link::UpdateChannel::Beta:nx2link::UpdateChannel::Stable;
-            nx2link::install_update(job.manifest,NX2LINK_VERSION,job.executable,fetch,[&](const std::string& step,double fraction){if(job.cancel.load())throw std::runtime_error(job.tr("Atualização cancelada; aplicativo atual preservado","Update canceled; current application preserved","Actualización cancelada; se conservó la aplicación actual"));job.status(step);job.fraction.store(float(fraction));},channel);job.result=job.tr("Atualização verificada e instalada. Reabra o aplicativo.","Update verified and installed. Reopen the application.","Actualización verificada e instalada. Vuelve a abrir la aplicación.");
-        }else if(job.request.action==nlauncher::Action::Probe){job.status(job.tr("Testando o carregador da sessão ativa…","Testing the active session loader…","Probando el cargador de la sesión activa…"));job.result=nx2link::run_loader_probe();}
+        std::filesystem::create_directories("sdmc:/switch/flufinx2/logs");
+        log=std::fopen("sdmc:/switch/flufinx2/logs/menu-operation.log","wb");
+        if(job.request.action==nlauncher::Action::Probe){job.status(job.tr("Testando o carregador da sessão ativa…","Testing the active session loader…","Probando el cargador de la sesión activa…"));job.result=nx2link::run_loader_probe();}
         else if(job.request.action==nlauncher::Action::LaunchSw1Direct){
             if(lfs_in_place()){
                 char rmsg[384]{};
@@ -287,7 +273,7 @@ void work(void* arg){
             if(!envHasNextLoad())throw std::runtime_error(job.tr("O modo Direct exige uma sessão homebrew com suporte a troca de aplicativo (envSetNextLoad).","Direct mode requires a homebrew session with application handoff (envSetNextLoad).","El modo Direct requiere una sesión homebrew compatible con cambio de aplicación (envSetNextLoad)."));
             if(job.request.path.empty()){
                 if(job.request.id.empty())throw std::runtime_error(job.tr("Title ID indisponível para jogo extraído.","Title ID unavailable for extracted game.","Title ID no disponible para el juego extraído."));
-                job.sw1_direct_target="sdmc:/switch/n-launcher/"+job.request.id+"/game";
+                job.sw1_direct_target="sdmc:/switch/flufinx2/"+job.request.id+"/game";
                 nx2link::Sw1ExtractInfo ex{};
                 if(!nx2link::read_extracted_sw1_info(std::filesystem::u8path(job.sw1_direct_target),ex))
                     throw std::runtime_error(job.tr("Pasta extraída do jogo não encontrada ou incompleta.","Extracted game folder missing or incomplete.","Carpeta extraída del juego no encontrada o incompleta."));
@@ -350,7 +336,7 @@ void work(void* arg){
             std::string dlc_notes;
             if(job.request.path.empty()){
                 if(tid.empty())throw std::runtime_error(job.tr("Title ID indisponível para jogo extraído","Title ID unavailable for extracted game","Title ID no disponible para el juego extraído"));
-                job.sw1_data="sdmc:/switch/n-launcher/"+tid;
+                job.sw1_data="sdmc:/switch/flufinx2/"+tid;
                 job.sw1_home=job.sw1_data+"/game";
                 job.sw1_saves=job.sw1_data+"/lfs-save";
                 job.sw1_name=job.request.title.empty()?tid:job.request.title;
@@ -372,7 +358,7 @@ void work(void* arg){
                     if(!btid)throw std::runtime_error(job.tr("Title ID indisponível no NUP","Title ID unavailable in NUP","Title ID no disponible en el NUP"));
                     char hex[20];std::snprintf(hex,sizeof hex,"%016llx",static_cast<unsigned long long>(btid));tid=hex;
                 }
-                job.sw1_data="sdmc:/switch/n-launcher/"+tid;
+                job.sw1_data="sdmc:/switch/flufinx2/"+tid;
                 job.sw1_home=job.sw1_data+"/game";
                 job.sw1_saves=job.sw1_data+"/lfs-save";
                 job.sw1_name=job.request.title.empty()?tid:job.request.title;
@@ -391,7 +377,7 @@ void work(void* arg){
                     if(!nx2link::read_sw1_metadata(input,keys,meta,merr)||meta.base_title_id==0)throw std::runtime_error(merr.empty()?job.tr("Title ID indisponível","Title ID unavailable","Title ID no disponible"):merr);
                     char hex[20];std::snprintf(hex,sizeof hex,"%016llx",static_cast<unsigned long long>(meta.base_title_id));tid=hex;
                 }
-                job.sw1_data="sdmc:/switch/n-launcher/"+tid;
+                job.sw1_data="sdmc:/switch/flufinx2/"+tid;
                 job.sw1_home=job.sw1_data+"/game";
                 job.sw1_saves=job.sw1_data+"/lfs-save";
                 job.sw1_name=job.request.title.empty()?tid:job.request.title;
@@ -437,7 +423,7 @@ void work(void* arg){
                 });
                 if(launching)nlauncher::launch_trace("program.ready");
                 if(launching)nlauncher::launch_trace("cache.begin");
-                auto cached=nx2link::prepare_cache(input,"sdmc:/switch/n-launcher/content",[&](const std::string& message,double value){
+                auto cached=nx2link::prepare_cache(input,"sdmc:/switch/flufinx2/content",[&](const std::string& message,double value){
                     if(job.cancel.load())throw std::runtime_error(job.tr("Preparação cancelada. O NUP original foi preservado.","Preparation canceled. The original NUP was preserved.","Preparación cancelada. Se conservó el NUP original."));
                     job.status(message);job.fraction.store(float(value));
                 });
@@ -502,13 +488,11 @@ int main(int argc,char** argv){
     try{
         nx2link::set_ui_lang(nx2link::parse_ui_lang(Flow::ReadSettings(Flow::kMenuCfg)["language"]));
         auto migration=nx2link::migrate_layout("sdmc:/",menu_path);menu_path=migration.executable;
-        nx2link::confirm_update(std::filesystem::u8path(menu_path),NX2LINK_VERSION);
         if(lfs_in_place()){char rmsg[512]{};lfs_put_back(rmsg,sizeof rmsg);}
         menu.start();
         prev_auto_mtp=menu.auto_mtp_enabled();
     }
     catch(const std::exception& e){startup_error=true;menu.report(nx2link::tr("Dados preservados","Data preserved","Datos preservados"),std::string(e.what())+nx2link::tr(". Feche o aplicativo para organizar as pastas.",". Close the app to organize the folders.",". Cierra la aplicación para organizar las carpetas."));}
-    nx2link::UpdateManifest pending_update;
     bool leave=false;
     while(appletMainLoop()){
         padUpdate(&pad);auto bits=padGetButtonsDown(&pad);Keys k;
@@ -523,7 +507,7 @@ int main(int argc,char** argv){
                 threadWaitForExit(&job->thread);threadClose(&job->thread);
                 if(job->success&&job->cancel.load()&&(job->request.action==Action::Launch||job->request.action==Action::LaunchSw1Direct)){job->success=false;job->result=menu.tr("Preparação cancelada antes de iniciar o jogo. Cache verificado preservado.","Preparation canceled before launching the game. Verified cache preserved.","Preparación cancelada antes de iniciar el juego. Se conservó la caché verificada.");}
                 if(job->success&&job->request.action==Action::LaunchSw1Direct){
-                    const std::string loader="sdmc:/switch/n-launcher/.runtime/n-launcher-sw1.nro";
+                    const std::string loader="sdmc:/switch/flufinx2/.runtime/flufinx2-sw1.nro";
                     nx2link::Sw1DirectArgs dargs{};
                     dargs.loader=loader;
                     dargs.game_path=job->sw1_direct_target;
@@ -647,13 +631,9 @@ int main(int argc,char** argv){
                     job->success=false;
                     job->result=lmsg[0]?std::string(lmsg):std::string(menu.tr("Não foi possível iniciar via LayeredFS.","Could not launch via LayeredFS.","No se pudo iniciar con LayeredFS."));
                 }
-                if(job->success&&job->request.action==Action::CheckUpdate&&job->cancel.load()){job->success=false;job->result=menu.tr("Verificação cancelada.","Check canceled.","Comprobación cancelada.");}
-                if(job->success&&job->request.action==Action::CheckUpdate&&job->newer){pending_update=job->manifest;menu.offer_update(job->beta?(pending_update.version+" (Beta)"):pending_update.version,pending_update.size);}
-                else if(job->success&&job->request.action==Action::InstallUpdate)menu.offer_restart();
-                else if(job->automatic)menu.finish_auto_check(!job->success,job->cancel.load());
-                else menu.finish_job(job->success?menu.tr("Operação concluída","Operation complete","Operación completada"):menu.tr("Operação interrompida","Operation interrupted","Operación interrumpida"),job->result+menu.tr("\nRegistro: /switch/n-launcher/logs/","\nLog: /switch/n-launcher/logs/","\nRegistro: /switch/n-launcher/logs/"));
+                menu.finish_job(job->success?menu.tr("Operação concluída","Operation complete","Operación completada"):menu.tr("Operação interrompida","Operation interrupted","Operación interrumpida"),job->result+menu.tr("\nRegistro: /switch/flufinx2/logs/","\nLog: /switch/flufinx2/logs/","\nRegistro: /switch/flufinx2/logs/"));
                 job.reset();completed_job=true;
-            }else{std::lock_guard<std::mutex> guard(job->lock);menu.report(job->request.action==Action::CheckUpdate||job->request.action==Action::InstallUpdate?menu.tr("Atualizações","Updates","Actualizaciones"):menu.tr("Preparando e verificando","Preparing and verifying","Preparando y verificando"),job->message,true,job->fraction.load());}
+            }else{std::lock_guard<std::mutex> guard(job->lock);menu.report(menu.tr("Preparando e verificando","Preparing and verifying","Preparando y verificando"),job->message,true,job->fraction.load());}
         }
         auto stop_mtp_sync=[&]{
             if(!mtp)return;
@@ -741,10 +721,8 @@ int main(int argc,char** argv){
             }
         }
         if(leave)break;
-        // A newly displayed update prompt requires a fresh confirmation press.
         if(completed_job)k={};
-        auto req=menu.update(k);bool automatic_request=menu.begin_startup_check(req.action,bool(job)||(mtp&&!mtp->background));
-        if(automatic_request)req.action=Action::CheckUpdate;
+        auto req=menu.update(k);
         if(req.action==Action::Exit)break;
         if(req.action==Action::StartMtp){
             if(!job){
@@ -772,11 +750,6 @@ int main(int argc,char** argv){
             }else{
                 menu.close_mtp();
             }
-        }else if(req.action==Action::Restart){
-            stop_mtp_sync();
-            const std::string args="\""+menu_path+"\"";
-            if(R_SUCCEEDED(envSetNextLoad(menu_path.c_str(),args.c_str()))){leave=true;break;}
-            menu.offer_restart();
         }else if(req.action==Action::ListDonors){
             lfs_set_allow_exploit_manual(menu.allow_exploit_manual()?1:0);
             uint64_t ids[64]{};char names[64][80]{};
@@ -795,20 +768,20 @@ int main(int argc,char** argv){
             for(int i=0;i<n;++i)list.push_back({ids[i],names[i]});
             menu.open_donors(std::move(list));
         }else if(req.action==Action::Logs){
-            std::ifstream in("sdmc:/switch/n-launcher/logs/menu-operation.log",std::ios::binary);std::string tail;
+            std::ifstream in("sdmc:/switch/flufinx2/logs/menu-operation.log",std::ios::binary);std::string tail;
             if(in){in.seekg(0,std::ios::end);std::streamoff bytes=in.tellg();in.seekg(bytes>8192?bytes-8192:0);tail.assign(std::istreambuf_iterator<char>(in),{});}
             menu.report(menu.tr("Última operação","Last operation","Última operación"),tail.empty()?menu.tr("Nenhum registro disponível ainda.","No logs available yet.","Aún no hay registros disponibles."):tail);
         }else if((req.action==Action::Launch||req.action==Action::LaunchSw1Direct)&&(!envHasNextLoad()||smGetServiceOverride(smEncodeName("ldr:ro"))==INVALID_HANDLE)){
             menu.report(menu.tr("Sessão necessária","Session required","Sesión requerida"),menu.tr("Abra pelo hbmenu com kaiHEN ativo. Esta homebrew utiliza a sessão existente; ela não instala ou reativa o kaiHEN.","Launch through hbmenu with kaiHEN active. This homebrew uses the existing session; it does not install or reactivate kaiHEN.","Abre desde hbmenu con kaiHEN activo. Esta aplicación usa la sesión existente; no instala ni reactiva kaiHEN."));
-        }else if((req.action==Action::Launch||req.action==Action::LaunchSw1Direct)&&!begin_launch_trace(req.path.empty()?("sdmc:/switch/n-launcher/"+req.id+"/game"):Flow::OnCard(req.path))){
+        }else if((req.action==Action::Launch||req.action==Action::LaunchSw1Direct)&&!begin_launch_trace(req.path.empty()?("sdmc:/switch/flufinx2/"+req.id+"/game"):Flow::OnCard(req.path))){
             menu.report(menu.tr("Não foi possível iniciar","Could not start","No se pudo iniciar"),menu.tr("Não foi possível preservar o registro de abertura no SD. Confira o espaço livre e os arquivos de logs.","Could not write the launch trace to the SD card. Check free space and log files.","No se pudo guardar el registro de inicio en la SD. Comprueba el espacio libre y los archivos de registro."));
         }else if(req.action!=Action::None){
             stop_mtp_sync();
-            job=std::make_unique<Job>();job->request=req;job->automatic=automatic_request;job->lang=menu.language();job->beta=menu.beta_channel();job->executable=std::filesystem::u8path(menu_path);if(req.action==Action::InstallUpdate)job->manifest=pending_update;
+            job=std::make_unique<Job>();job->request=req;job->lang=menu.language();
             auto rc=threadCreate(&job->thread,work,job.get(),nullptr,0x40000,0x2c,-2);
             if(R_SUCCEEDED(rc)){rc=threadStart(&job->thread);if(R_FAILED(rc))threadClose(&job->thread);}
-            if(R_FAILED(rc)){job.reset();if(automatic_request)menu.finish_auto_check(true);else menu.report(menu.tr("Não foi possível iniciar","Could not start","No se pudo iniciar"),menu.tr("A operação não começou. Seus arquivos não foram alterados.","The operation did not start. Your files were not modified.","La operación no comenzó. Tus archivos no se modificaron."));}
-            else menu.report(automatic_request?menu.tr("Verificando atualizações ao abrir","Checking for updates on startup","Comprobando actualizaciones al abrir"):menu.tr("Iniciando verificação","Starting verification","Iniciando verificación"),menu.tr("Aguarde…","Please wait…","Espera…"),true);
+            if(R_FAILED(rc)){job.reset();menu.report(menu.tr("Não foi possível iniciar","Could not start","No se pudo iniciar"),menu.tr("A operação não começou. Seus arquivos não foram alterados.","The operation did not start. Your files were not modified.","La operación no comenzó. Tus archivos no se modificaron."));}
+            else menu.report(menu.tr("Iniciando verificação","Starting verification","Iniciando verificación"),menu.tr("Aguarde…","Please wait…","Espera…"),true);
         }
         if(!job&&!mtp&&!leave&&!docked&&!mtp_bg_failed&&!mtp_dismissed_until_unplug&&menu.auto_mtp_enabled()&&menu.in_library()){
             start_mtp(true);

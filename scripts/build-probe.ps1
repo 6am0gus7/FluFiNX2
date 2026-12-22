@@ -25,7 +25,7 @@ try {
     $flags=@('-std=c++17','-O2','-fPIE','-Wall','-Wextra','-Werror','-mcpu=cortex-a78c+crypto','-mtp=soft','-ftls-model=local-exec','-D__SWITCH__','-D__SWITCH2__','-ffunction-sections','-fdata-sections',"-specs=$sdk/libounce/switch.specs",'-Iinclude','-Ibuild/generated','-Ithird_party/zstd','-isystem',"$sdk/libounce/include",'-Wl,--gc-sections','-Wl,-Map,build/switch2/nx2-link-switch2.map')
     & "$sdk/devkitA64/bin/aarch64-none-elf-g++.exe" @flags src/input.cpp src/program.cpp src/loader_probe.cpp src/switch_main.cpp build/switch2/zstd.o build/switch2/zbic.o "-L$sdk/libounce/lib" "-L$sdk/portlibs/switch2/lib" -lkaihen -lnx -o build/switch2/nx2-link-switch2.elf
     if($LASTEXITCODE -ne 0){throw 'Switch 2 compile failed'}
-    & "$sdk/tools/bin/nacptool.exe" --create 'N Launcher - Diagnostics' 'David Kalil Braga' $version build/switch2/app.nacp
+    & "$sdk/tools/bin/nacptool.exe" --create 'FluFiNX2 - Diagnostics' '6am0gus7 / David Kalil Braga' $version build/switch2/app.nacp
     if($LASTEXITCODE -ne 0){throw 'NACP creation failed'}
     & "$sdk/tools/bin/elf2nro.exe" build/switch2/nx2-link-switch2.elf dist/loader-probe.nro --nacp=build/switch2/app.nacp "--icon=$sdk/libounce/default_icon.jpg"
     if($LASTEXITCODE -ne 0){throw 'NRO creation failed'}

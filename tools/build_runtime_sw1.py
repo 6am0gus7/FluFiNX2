@@ -54,7 +54,7 @@ def main() -> None:
     defines = (
         ["-DNX2_LOADER"]
         + [f"-DNX2_GAME_{k}=nx2_game_{k.lower()}" for k in ("MB", "ROOM_MB", "APART_MB", "REMOTE_MB", "SYSRES_KB")]
-        + [f'-DNX2_VERSION="N-Launcher-{version}-sw1-{loader_version}"']
+        + [f'-DNX2_VERSION="FluFiNX2-{version}-sw1-{loader_version}"']
     )
 
     objects = []
@@ -69,8 +69,8 @@ def main() -> None:
     run([cc, "-c", *flags, "-DZSTD_DISABLE_ASM", ROOT / "third_party/zstd/zstddeclib.c", "-o", z])
     objects.append(z)
 
-    elf = build / "n-launcher-sw1.elf"
-    link_map = build / "n-launcher-sw1.map"
+    elf = build / "flufinx2-sw1.elf"
+    link_map = build / "flufinx2-sw1.map"
     run(
         [
             cc,
@@ -98,13 +98,13 @@ def main() -> None:
         [
             sdk / f"tools/bin/nacptool{EXE}",
             "--create",
-            "N Launcher - SW1 Direct",
-            "David Kalil Braga / Olmectron",
+            "FluFiNX2 - SW1 Direct",
+            "6am0gus7 / David Kalil Braga / Olmectron",
             version,
             build / "app.nacp",
         ]
     )
-    nro = ROOT / "dist/n-launcher-sw1.nro"
+    nro = ROOT / "dist/flufinx2-sw1.nro"
     nro.parent.mkdir(exist_ok=True)
     run(
         [

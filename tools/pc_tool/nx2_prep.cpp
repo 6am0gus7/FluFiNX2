@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Native PC preparation engine for N Launcher (Switch 2 Direct Load & LayeredFS).
+// Native PC preparation engine for FluFiNX2 (Switch 2 Direct Load & LayeredFS).
 //
 // Commands:
 //   nx2-prep fs-info <sd_path>
@@ -890,6 +890,7 @@ std::string find_prod_keys(const std::string& explicit_keys, const fs::path& sd_
     if (!explicit_keys.empty()) candidates.push_back(fs::u8path(explicit_keys));
     if (!sd_root.empty()) {
         candidates.push_back(sd_root / "switch" / "prod.keys");
+        candidates.push_back(sd_root / "switch" / "flufinx2" / "prod.keys");
         candidates.push_back(sd_root / "switch" / "n-launcher" / "prod.keys");
     }
 #ifdef _WIN32
@@ -1332,7 +1333,7 @@ DirectInstallStats install_nup_direct(const NupReader& nup, const fs::path& dst_
     return stats;
 }
 
-// Writes info.txt in the exact format expected by N Launcher's read_extracted_sw1_info().
+// Writes info.txt in the exact format expected by FluFiNX2's read_extracted_sw1_info().
 void write_layered_info_txt(const fs::path& path, const nx2link::Sw1ExtractInfo& info) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("Cannot write info.txt");
@@ -1620,7 +1621,7 @@ void write_nup_romfs_plan(const NupReader& nup, const NupRomfsPlan& plan, const 
     rf.close();
 }
 
-// Extracts a NUP (single or split) directly into N Launcher LayeredFS layout:
+// Extracts a NUP (single or split) directly into FluFiNX2 LayeredFS layout:
 //   <out_dir>/exefs/ (+ .stub), <out_dir>/romfs.bin (single or FAT32 split 00, 01...),
 //   <out_dir>/icon.jpg, <out_dir>/info.txt
 uint64_t extract_nup_to_layered(const NupReader& nup, const fs::path& out_dir,
@@ -1724,7 +1725,7 @@ uint64_t extract_nup_to_layered(const NupReader& nup, const fs::path& out_dir,
 }
 
 // Extracts embedded NUP add-on content (DLC, kind == 2) packages into <aoc_dir>/<index:04x>/00, 01... + .ok
-// in the exact parted RomFS layout expected by N Launcher's LayeredFS standin module (lfs_core.h, standinAoc).
+// in the exact parted RomFS layout expected by FluFiNX2's LayeredFS standin module (lfs_core.h, standinAoc).
 uint64_t extract_nup_aocs_to_layered(const NupReader& nup, const fs::path& aoc_dir,
                                      uint64_t aoc_part_size, bool force, uint32_t& dlcs_installed) {
     const auto aocs = nup.aoc_packages();
@@ -1800,8 +1801,8 @@ int cmd_fs_info(int argc, char** argv) {
     if (argc < 3) throw std::runtime_error("Usage: nx2-prep fs-info <sd_path>");
     const fs::path sd = fs::u8path(argv[2]);
     const auto fi = nx2prep::detect_filesystem(sd);
-    std::string games_dir = "/switch/n-launcher/input";
-    const auto cfg = read_cfg(sd / "switch" / "n-launcher" / "menu.cfg");
+    std::string games_dir = "/switch/flufinx2/input";
+    const auto cfg = read_cfg(sd / "switch" / "flufinx2" / "menu.cfg");
     if (auto it = cfg.find("games"); it != cfg.end() && !it->second.empty()) {
         games_dir = it->second;
     }
@@ -1962,12 +1963,12 @@ int cmd_install(int argc, char** argv) {
         throw std::runtime_error("Only NUP containers support Direct Load; NSP/NSZ/XCI require LayeredFS");
     }
 
-    const fs::path nlauncher_root = sd_root / "switch" / "n-launcher";
+    const fs::path nlauncher_root = sd_root / "switch" / "flufinx2";
     const fs::path cache_dir = nlauncher_root / "cache";
     std::error_code ec;
     fs::create_directories(cache_dir, ec);
 
-    // Save icon into N Launcher's cache/<tid>.jpg right away for Direct Load (LayeredFS handles per-program icons below)
+    // Save icon into FluFiNX2's cache/<tid>.jpg right away for Direct Load (LayeredFS handles per-program icons below)
     if (chosen_mode == "direct") {
         const std::string tid_hex = hex16(info.title_id);
         const auto& icon_src = !custom_icon_bytes.empty() ? custom_icon_bytes : info.icon;
@@ -1982,7 +1983,7 @@ int cmd_install(int argc, char** argv) {
         if (games_rel.empty()) {
             const auto mcfg = read_cfg(nlauncher_root / "menu.cfg");
             if (auto it = mcfg.find("games"); it != mcfg.end() && !it->second.empty()) games_rel = it->second;
-            else games_rel = "/switch/n-launcher/input";
+            else games_rel = "/switch/flufinx2/input";
         }
         while (!games_rel.empty() && (games_rel.front() == '/' || games_rel.front() == '\\')) games_rel.erase(games_rel.begin());
         const fs::path games_dir = sd_root / fs::u8path(games_rel);

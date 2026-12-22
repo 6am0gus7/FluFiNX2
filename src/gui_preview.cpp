@@ -37,5 +37,5 @@ int main(int argc,char** argv){
     menu.open_mtp(mtp);
     save(menu,canvas,std::string(argv[2])+"/mtp.ppm");
     menu.close_mtp();
-    menu.offer_update("0.0.7",20000000);save(menu,canvas,std::string(argv[2])+"/update.ppm");return 0;
+    return 0;
 }
