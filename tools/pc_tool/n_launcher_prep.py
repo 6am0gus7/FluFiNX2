@@ -476,6 +476,19 @@ def human_size(n: int) -> str:
     return f"{n} B"
 
 
+def _is_likely_switch_target(target: str) -> bool:
+    t = target.strip()
+    if not t:
+        return False
+    if mtp_backend.is_mtp_uri(t):
+        return True
+    p = pathlib.Path(t)
+    try:
+        return p.is_dir() and ((p / "switch").is_dir() or (p / "Nintendo").is_dir())
+    except OSError:
+        return False
+
+
 def detect_sd_candidates() -> list[pathlib.Path]:
     """Finds likely mounted Switch SD card roots on Linux/Windows/macOS."""
     candidates: list[pathlib.Path] = []
@@ -496,14 +509,13 @@ def detect_sd_candidates() -> list[pathlib.Path]:
                     candidates.append(child)
     else:
         user = os.environ.get("USER", "")
-        roots = [
+        removable_roots = [
             pathlib.Path(f"/run/media/{user}"),
             pathlib.Path(f"/media/{user}"),
             pathlib.Path("/media"),
-            pathlib.Path("/mnt"),
         ]
         seen: set[pathlib.Path] = set()
-        for r in roots:
+        for r in removable_roots:
             if not r.is_dir():
                 continue
             try:
@@ -511,6 +523,18 @@ def detect_sd_candidates() -> list[pathlib.Path]:
                     if child.is_dir() and child not in seen:
                         seen.add(child)
                         candidates.append(child)
+            except PermissionError:
+                pass
+        # /mnt often holds permanent internal PC disks (NTFS/ext4); only auto-include mounts
+        # that actually look like a Switch SD card (users can still pick any path via Browse).
+        mnt_root = pathlib.Path("/mnt")
+        if mnt_root.is_dir():
+            try:
+                for child in sorted(mnt_root.iterdir()):
+                    if child.is_dir() and child not in seen:
+                        if (child / "switch").is_dir() or (child / "Nintendo").is_dir():
+                            seen.add(child)
+                            candidates.append(child)
             except PermissionError:
                 pass
     # Sort so drives containing a "switch" folder come first
@@ -1526,7 +1550,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sd_browse_btn = QtWidgets.QPushButton()
         self.sd_browse_btn.clicked.connect(self._browse_sd)
         self.sd_detect_btn = QtWidgets.QPushButton()
-        self.sd_detect_btn.clicked.connect(self._detect_sd_drives)
+        self.sd_detect_btn.clicked.connect(lambda: self._detect_sd_drives(manual=True))
 
         self.fs_pill = QtWidgets.QLabel("")
         self.fs_pill.setObjectName("fsPill")
@@ -1810,9 +1834,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._save_settings()
         self._update_sd_status_ui()
 
-    def _detect_sd_drives(self) -> None:
+    def _detect_sd_drives(self, manual: bool = False) -> None:
         if self.sd_detect_worker and self.sd_detect_worker.isRunning():
             return
+        self._sd_detect_manual = bool(manual)
         self.sd_detect_btn.setEnabled(False)
         self.sd_info_lbl.setText(self.tr_s("detecting_sd"))
         self.sd_detect_worker = SdDetectWorker()
@@ -1821,13 +1846,25 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_sd_detected(self, targets: list[str]) -> None:
         self.sd_detect_btn.setEnabled(True)
+        manual = getattr(self, "_sd_detect_manual", False)
+        self._sd_detect_manual = False
         current = self.sd_combo.currentText().strip()
         self.sd_combo.blockSignals(True)
         self.sd_combo.clear()
         for t in targets:
             self.sd_combo.addItem(t)
         found_idx = self.sd_combo.findText(current) if current else -1
-        if found_idx >= 0:
+        best_is_switch = bool(targets) and _is_likely_switch_target(targets[0])
+        current_is_switch = bool(current) and _is_likely_switch_target(current)
+        prefer_best = best_is_switch and (
+            not current_is_switch
+            or (manual and mtp_backend.is_mtp_uri(targets[0]) and not mtp_backend.is_mtp_uri(current))
+        )
+        if prefer_best:
+            self.sd_combo.setCurrentIndex(0)
+            if current and found_idx < 0 and not mtp_backend.is_mtp_uri(current) and pathlib.Path(current).exists():
+                self.sd_combo.addItem(current)
+        elif found_idx >= 0:
             self.sd_combo.setCurrentIndex(found_idx)
         elif current and not mtp_backend.is_mtp_uri(current) and pathlib.Path(current).exists():
             self.sd_combo.insertItem(0, current)

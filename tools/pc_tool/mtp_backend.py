@@ -99,6 +99,10 @@ def detect_mtp_targets() -> list[MtpTarget]:
             devices = _kio_ls("mtp:/", timeout=6.0)
             for dev in devices:
                 storages = _kio_ls(f"mtp:/{dev}/", timeout=6.0)
+                if not storages:
+                    # Freshly-plugged Switch MTP sessions can take a moment to expose storages
+                    time.sleep(0.4)
+                    storages = _kio_ls(f"mtp:/{dev}/", timeout=6.0)
                 for stor in storages:
                     uri = f"mtp:/{dev}/{stor}"
                     targets.append(MtpTarget(uri=uri, label=f"{dev} · {stor} (MTP)", backend="kio"))
