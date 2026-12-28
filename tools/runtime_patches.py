@@ -131,6 +131,19 @@ static int module_load(unsigned k, const char *name, u64 file, const char *patch
         const u32 p0 = 0x52A08008u;  // movz w8, #0x0400, lsl #16 (64 MiB; replaces ldr w8, [x22, #0x90])
         memcpy(img + 0x02EF5E90u, &p0, 4);
         nx2_log("[patch] ELDEN RING Tarnished Edition (%s): built-in graphics init fix applied (0x02EF5E90 -> 64 MiB)\\n", bid_hex);
+    }
+    // Built-in startup heap reduction (-280 MiB) for The Legend of Zelda: Breath of the Wild – Switch 2 Edition v1.9.0
+    // (04007ef00011e001, build ID 417ADA05F4C747CD9A2B408FF581A526). The game requests 8920 MiB in nninitStartup
+    // (SetHeapSize) and 8856 MiB in nnMain (RootHeap), exceeding typical Switch 2 donor free heap (~8714 MiB -> 0x10801).
+    // Runs after user exefs_patches/mods and checks both original instructions so any user IPS32 override is respected.
+    if (!strcmp(name, "main") && !strcmp(bid_hex, "417ADA05F4C747CD9A2B408FF581A526") &&
+        0x008F9194u + 4u <= image_size &&
+        r32(img + 0x00001220u) == 0xD2A5B000u && r32(img + 0x008F9194u) == 0xD2A53008u) {
+        const u32 p0 = 0xD2A38000u;  // movz x0, #0x1C00, lsl #16 (8920 -> 8640 MiB SetHeapSize)
+        const u32 p1 = 0xD2A30008u;  // movz x8, #0x1800, lsl #16 (8856 -> 8576 MiB RootHeap)
+        memcpy(img + 0x00001220u, &p0, 4);
+        memcpy(img + 0x008F9194u, &p1, 4);
+        nx2_log("[patch] Breath of the Wild SW2 Edition (%s): built-in -280 MiB heap fix applied (8920->8640 / 8856->8576 MiB)\\n", bid_hex);
     }''')
     patch('game.c',
           '''    char patches_dir[96] = "";
