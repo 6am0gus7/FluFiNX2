@@ -59,5 +59,26 @@ class Reader(unittest.TestCase):
             struct.pack_into('<Q',b,16,len(toc));b[0x18:0x38]=hashlib.sha256(toc).digest()
             struct.pack_into('<QQ',b,0x38,0x80+len(toc),0x80+len(toc))
             p=self.root/'hash.nup';p.write_bytes(b[:0x80]+toc);self.run_probe(p)
+    def test_appended_toc_layout(self):
+        # Appended-TOC NUP: header (0x80) + old TOC/padding + blobs + active TOC at EOF
+        toc=bytearray(0x30+0x40+0x18)
+        toc[:4]=b'TOC\1'
+        struct.pack_into('<IQQQQ',toc,4,1,1,0,len(toc),0)
+        struct.pack_into('<QIIIIBB',toc,0x30,0x0400000000000000,0,0xffffffff,0xffffffff,1,0,0)
+        blob_at=0x100
+        payload=b'X'*256
+        toc_at=blob_at+len(payload)
+        total=toc_at+len(toc)
+        h=bytearray(0x80);h[:4]=b'NUP\1'
+        struct.pack_into('<QQ',h,8,toc_at,len(toc));h[0x18:0x38]=hashlib.sha256(toc).digest()
+        struct.pack_into('<QQI',h,0x38,blob_at,total,1)
+        p=self.root/'appended.nup'
+        p.write_bytes(bytes(h)+bytes(blob_at-0x80)+payload+bytes(toc))
+        self.assertIn('packages=1',self.run_probe(p))
+        # Reject when blob overlaps the active TOC
+        bad_h=bytearray(h);struct.pack_into('<Q',bad_h,0x38,toc_at)
+        bad=self.root/'overlap.nup'
+        bad.write_bytes(bytes(bad_h)+bytes(blob_at-0x80)+payload+bytes(toc))
+        self.run_probe(bad,ok=False)
 
 if __name__=='__main__':unittest.main()

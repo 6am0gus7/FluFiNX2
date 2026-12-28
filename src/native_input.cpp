@@ -38,7 +38,8 @@ extern "C" int nl_input_open(const char* path){
         input.read(0,h,sizeof h);
         if(std::memcmp(h,"NUP\1",4)!=0)return -1;
         const u64 toc_at=le(h+8,8),toc_len=le(h+16,8),blob=le(h+0x38,8),declared=le(h+0x40,8);
-        if(declared!=input.size()||toc_at<0x80||toc_len<0x30||toc_at>input.size()||toc_len>input.size()-toc_at||blob<toc_at+toc_len||blob>input.size())return -1;
+        const bool toc_ok=(blob>=toc_at+toc_len)||(blob>=0x80&&toc_at>blob);
+        if(declared!=input.size()||toc_at<0x80||toc_len<0x30||toc_at>input.size()||toc_len>input.size()-toc_at||blob>input.size()||!toc_ok)return -1;
         if(input.parts().size()>128)return -1;
         auto* fs=fsdevGetDeviceFileSystem("sdmc");if(!fs)return -1;
         for(const auto& p:input.parts()){

@@ -146,7 +146,11 @@ Inventory inspect(const Input& in) {
     range(pool,pool_size,length);
     if(pool<cursor) fail("String pool overlaps TOC tables");
     const auto declared=le(h.data()+0x40,8), blob=le(h.data()+0x38,8);
-    if(declared!=in.size() || blob<at+length || blob>in.size()) fail("Container size/blob offset mismatch (missing final part?)");
+    // Allow both TOC-first (blob >= at + length) and appended-TOC NUPs (0x80 <= blob < at),
+    // while rejecting any layout where blob overlaps the active TOC or exceeds the container.
+    const bool toc_before_blobs = blob >= at + length;
+    const bool toc_after_blobs  = blob >= 0x80 && at > blob;
+    if(declared!=in.size() || blob>in.size() || (!toc_before_blobs && !toc_after_blobs)) fail("Container size/blob offset mismatch (missing final part?)");
     Inventory result{dirs,files,{}};
     for(uint64_t i=0;i<count;++i) {
         const auto* p=toc.data()+0x30+i*0x40;
