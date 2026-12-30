@@ -83,7 +83,25 @@ def prepare():
     n='menu/source/library.cpp'
     patch(n,'#include "nup.h"','#include "nup.h"\n#include "nx2link/i18n.hpp"\n#include "nx2link/input.hpp"\n#include "nx2link/sw1_container.hpp"')
     patch(n,'"/library.txt"','"/library_v2.txt"')
-    patch(n,'    ListFolders(games_folder, &files);','    auto folders = ListFolders(games_folder, &files);\n    for (const auto& name: folders) if (nx2link::detect_container_kind(name) != nx2link::ContainerKind::Unknown) files.push_back(name);')
+    patch(n,'    ListFolders(games_folder, &files);','''    auto folders = ListFolders(games_folder, &files);
+    for (const auto& name: folders) {
+        if (nx2link::detect_container_kind(name) != nx2link::ContainerKind::Unknown) {
+            files.push_back(name);
+        } else if (!name.empty() && name[0] != '.') {
+            std::vector<std::string> subfiles;
+            const auto subfolders = ListFolders(games_folder + "/" + name, &subfiles);
+            for (const auto& sf : subfiles)
+                if (nx2link::detect_container_kind(sf) != nx2link::ContainerKind::Unknown)
+                    files.push_back(name + "/" + sf);
+            for (const auto& sd : subfolders)
+                if (nx2link::detect_container_kind(sd) != nx2link::ContainerKind::Unknown)
+                    files.push_back(name + "/" + sd);
+        }
+    }''')
+    patch(n,'            game.title = file.substr(0, file.size() - 4); // (the file\'s own name, without ".nup")',
+'''            const auto slash = file.rfind('/');
+            const std::string base_name = slash == std::string::npos ? file : file.substr(slash + 1);
+            game.title = base_name.size() > 4 ? base_name.substr(0, base_name.size() - 4) : base_name;''')
     patch(n,'    for (const std::string& file : files) {\n        if (!EndsWith(file, ".nup")) {\n            continue;\n        }','    nx2link::KeySet prod_keys;\n    bool keys_loaded = false, keys_ok = false;\n    std::string keys_path, keys_error;\n    for (const std::string& file : files) {\n        const auto ckind = nx2link::detect_container_kind(file);\n        if (ckind == nx2link::ContainerKind::Unknown) {\n            continue;\n        }')
     patch(n,'        const auto it = known.find(game.path);\n        if (it != known.end() && it->second[1] == size_text && it->second[2] == time_text) {',
 '''        const auto it = known.find(game.path);

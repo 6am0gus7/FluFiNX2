@@ -516,6 +516,48 @@ def prepare() -> Path:
         "    u8 in[144 << 10];",
     )
 
+    # Intercept IApplicationFunctions::CreateCacheStorage (command 27) on appletOE so dynamically loaded
+    # NROs (e.g. EOSSDK) and overloads that bypass the static PLT hook in gl2.c create SD-backed cache
+    # folders instead of failing with 0x2f6c02 against a donor without CacheStorage in its NACP.
+    svc_c = out / "loader" / "runtime" / "svc.c"
+    _patch(
+        svc_c,
+        '''    if (kind == 1 && applet_funcs && object == applet_funcs && cmd == 21 && nx2_game_language[0]) {
+        u8 code[8] = {0};
+        for (u32 k = 0; k < 7 && nx2_game_language[k]; k++) code[k] = (u8)nx2_game_language[k];
+        nx2_log("[applet] the game asks its language (command 21): told \\"%s\\" (game.cfg)\\n", nx2_game_language);
+        nx2_ipc_answer(m, 0, code, sizeof code, 0);
+        return 1;
+    }''',
+        '''    if (kind == 1 && applet_funcs && object == applet_funcs && cmd == 21 && nx2_game_language[0]) {
+        u8 code[8] = {0};
+        for (u32 k = 0; k < 7 && nx2_game_language[k]; k++) code[k] = (u8)nx2_game_language[k];
+        nx2_log("[applet] the game asks its language (command 21): told \\"%s\\" (game.cfg)\\n", nx2_game_language);
+        nx2_ipc_answer(m, 0, code, sizeof code, 0);
+        return 1;
+    }
+    if (kind == 1 && applet_funcs && object == applet_funcs && cmd == 27 && nx2_has_sd_save_fs()) {
+        u16 index = 0;
+        u64 raw_data = 0, raw_journal = 0;
+        if (d + 56 <= m + 0x100) {
+            index = (u16)d[32] | (u16)d[33] << 8;
+            for (u32 k = 0; k < 8; k++) {
+                raw_data |= (u64)d[40 + k] << (8 * k);
+                raw_journal |= (u64)d[48 + k] << (8 * k);
+            }
+        }
+        const s64 data_size = (s64)raw_data;
+        const s64 journal_size = (s64)raw_journal;
+        const u32 rc = nx2_create_cache_storage((s32)index, data_size, journal_size);
+        u8 out[16] = {0};
+        out[0] = 1;  // StorageTarget::Nand (required_size = 0)
+        nx2_log("[applet] CreateCacheStorage(index=%u, size=%u KB, journal=%u KB): answered here (result %x)\\n",
+                (u64)index, data_size > 0 ? (u64)data_size >> 10 : 0, journal_size > 0 ? (u64)journal_size >> 10 : 0, (u64)rc);
+        nx2_ipc_answer(m, rc, out, sizeof out, 0);
+        return 1;
+    }''',
+    )
+
     return out
 
 

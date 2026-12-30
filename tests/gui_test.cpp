@@ -98,5 +98,24 @@ int main(int argc,char** argv){
         keys={};keys.zr=true;sw1.update(keys);
         std::error_code rec;std::filesystem::remove_all(std::filesystem::u8path(Flow::OnCard(std::string(Flow::kHome)+"/"+sw1_id)),rec);
     }
-    std::cout<<"PASS: six synthetic titles, split metadata, accents, actions, busy cancellation, profile persistence, startup-check policy, language toggle, preferences, MTP screen, SW1 Direct toggle and update confirmation\n";
+    // Verify 1-level per-game subfolder scanning (supports both SW2 .nup and SW1 Direct subfolders).
+    {
+        namespace fs=std::filesystem;
+        const fs::path src=fs::u8path(Flow::OnCard(games[0].path));
+        const fs::path sub_dir=fs::u8path(Flow::OnCard(std::string(Flow::kDefaultGames)+"/Subfolder Title"));
+        std::error_code ec;
+        fs::create_directories(sub_dir,ec);
+        const fs::path dst=sub_dir/src.filename();
+        fs::copy(src,dst,fs::copy_options::recursive|fs::copy_options::overwrite_existing,ec);
+        assert(!ec);
+        auto scanned=Flow::ScanGames(Flow::kDefaultGames);
+        bool found_sub=false;
+        for(const auto& g:scanned){
+            if(g.path.find("/Subfolder Title/")!=std::string::npos&&g.error.empty()&&!g.id.empty()){found_sub=true;break;}
+        }
+        assert(found_sub&&scanned.size()==7);
+        fs::remove_all(sub_dir,ec);
+        assert(Flow::ScanGames(Flow::kDefaultGames).size()==6);
+    }
+    std::cout<<"PASS: six synthetic titles, split metadata, accents, actions, busy cancellation, profile persistence, startup-check policy, language toggle, preferences, MTP screen, SW1 Direct toggle, subfolder scanning and update confirmation\n";
 }

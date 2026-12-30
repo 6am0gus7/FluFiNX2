@@ -88,6 +88,8 @@ class InstalledGame:
     dlc_count: int = 0
     is_lz4b: bool = False
     tid_dir_rel: str = ""      # e.g. "switch/flufinx2/<tid>" for optional empty-dir cleanup
+    platform: str = "sw2"      # "sw2" | "sw1"
+    game_folder_rel: str = ""  # optional per-game subfolder under games_dir for empty-dir cleanup
 
     @property
     def has_save(self) -> bool:
@@ -539,17 +541,59 @@ def scan_installed_games(
                         "is_lz4b": bool(ml and int(ml.group(1)) > 0),
                     }
 
-    # 2) Inspect <games_dir> for Direct Load .nup files and split .nup/ folders
+    # 2) Inspect <games_dir> (and 1 level of per-game subfolders) for Direct Load containers (.nup/.nsp/.xci/.nsz)
     if progress_cb:
         progress_cb(games_dir)
     direct_games: list[InstalledGame] = []
     direct_tids: set[str] = set()
     local_nup_hashes: dict[int, set[str]] = {}
 
+    _CONTAINER_EXTS = (".nup", ".nsp", ".xci", ".nsz")
+
+    def _is_container_name(name: str) -> bool:
+        low = name.lower()
+        return any(low.endswith(ext) for ext in _CONTAINER_EXTS)
+
+    # Collect (rel_path, display_name, subfolder_rel) for top-level and 1-level subfolders
+    candidates: list[tuple[str, str, str]] = []
     for entry in fs.list_dir(games_dir):
-        if not entry.lower().endswith(".nup"):
-            continue
         rel = f"{games_dir}/{entry}"
+        if _is_container_name(entry):
+            candidates.append((rel, entry, ""))
+            continue
+        if entry.startswith("."):
+            continue
+        ok, is_dir, _ = fs.stat(rel)
+        if ok and is_dir:
+            for sub in fs.list_dir(rel):
+                if _is_container_name(sub):
+                    candidates.append((f"{rel}/{sub}", sub, rel))
+
+    # Locate prod.keys on local SD (for inspecting uncached SW1 containers when needed)
+    local_keys = ""
+    if not fs.is_mtp and fs.root is not None:
+        for kcand in (
+            fs.root / "switch" / "prod.keys",
+            fs.root / "switch" / "flufinx2" / "prod.keys",
+            fs.root / "switch" / "n-launcher" / "prod.keys",
+            pathlib.Path.home() / ".switch" / "prod.keys",
+        ):
+            if kcand.is_file():
+                local_keys = str(kcand)
+                break
+
+    def _sw1_app_from_dlc_tid(dlc_tid: str) -> str:
+        if not _HEX16_RE.match(dlc_tid):
+            return ""
+        v = int(dlc_tid, 16)
+        base = v & ~0xFFF
+        return f"{base - 0x1000:016x}" if base > 0x1000 else ""
+
+    sw1_aux: list[dict[str, object]] = []  # standalone updates/DLCs to merge into their base game
+
+    for rel, entry, sub_rel in candidates:
+        low_entry = entry.lower()
+        is_nup = low_entry.endswith(".nup")
         key = rel.lower()
         lib = lib_map.get(key, {})
         log_info = log_by_nup_rel.get(key, {})
@@ -563,8 +607,9 @@ def scan_installed_games(
         publisher = str(lib.get("publisher") or "")
         version = str(lib.get("version") or log_info.get("version") or "")
         extra = str(lib.get("summary") or "")
+        role = extra.lower() if not is_nup and extra.lower() in ("update", "dlc") else "base"
         dlc_count = max(_count_dlcs_from_summary(extra), int(log_info.get("dlc_count") or 0))
-        is_lz4b = bool(log_info.get("is_lz4b", False))
+        is_lz4b = bool(log_info.get("is_lz4b", False)) if is_nup else False
         size_bytes = int(lib.get("size") or 0)
         split_parts = 0
 
@@ -581,12 +626,15 @@ def scan_installed_games(
             if size_bytes == 0:
                 size_bytes = fsize
 
-        # On local SD, inspect any uncached NUP with nx2-prep for exact title/title_id/version
-        if not fs.is_mtp and (not tid or not title) and exe and exe.is_file():
+        # On local SD, inspect any uncached container with nx2-prep for exact title/title_id/role/version
+        if not fs.is_mtp and (not tid or not title or (not is_nup and role == "base" and not lib)) and exe and exe.is_file():
             try:
                 icon_out = cache_dir / f"insp_{abs(hash(rel))}.jpg"
+                icmd = [str(exe), "inspect", str(fs._local(rel)), "--icon-out", str(icon_out)]
+                if not is_nup and local_keys:
+                    icmd.extend(["--keys", local_keys])
                 proc = subprocess.run(
-                    [str(exe), "inspect", str(fs._local(rel)), "--icon-out", str(icon_out)],
+                    icmd,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -597,18 +645,52 @@ def scan_installed_games(
                 if proc.returncode == 0 and lines:
                     insp = json.loads(lines[-1])
                     if insp.get("type") == "inspect":
-                        tid = str(insp.get("title_id") or tid).lower()
+                        if not is_nup and insp.get("is_update"):
+                            role = "update"
+                            tid = str(insp.get("base_title_id") or insp.get("title_id") or tid).lower()
+                        elif not is_nup and insp.get("is_dlc"):
+                            role = "dlc"
+                            tid = str(insp.get("base_title_id") or insp.get("title_id") or tid).lower()
+                        else:
+                            tid = str(insp.get("base_title_id") or insp.get("title_id") or tid).lower() if not is_nup else str(insp.get("title_id") or tid).lower()
                         title = str(insp.get("title") or title)
                         publisher = str(insp.get("publisher") or publisher)
                         version = str(insp.get("version") or version)
-                        dlc_count = max(dlc_count, int(insp.get("aoc_count") or 0))
-                        if int(insp.get("zstd_large_count", 0)) == 0 and size_bytes > 0:
-                            is_lz4b = True
+                        if is_nup:
+                            dlc_count = max(dlc_count, int(insp.get("aoc_count") or 0))
+                            if int(insp.get("zstd_large_count", 0)) == 0 and size_bytes > 0:
+                                is_lz4b = True
             except Exception:
                 pass
 
+        # Fallback heuristic for uncached Switch 1 update/DLC filenames (e.g. over MTP before first console scan)
+        if not is_nup and role == "base":
+            if _HEX16_RE.match(tid) and tid.endswith("800"):
+                role = "update"
+                tid = f"{int(tid, 16) & ~0xFFF:016x}"
+            elif "[upd]" in low_entry or "[update]" in low_entry or "_update." in low_entry:
+                role = "update"
+            elif "[dlc]" in low_entry or "_dlc" in low_entry:
+                role = "dlc"
+
+        if not is_nup and role in ("update", "dlc"):
+            app_tid = tid
+            if role == "dlc" and _HEX16_RE.match(tid) and not (tid.endswith("000") and int(tid, 16) & 0x1000 == 0):
+                # library_v2 stores DLC base id (app + 0x1000)
+                if lib:
+                    app_tid = _sw1_app_from_dlc_tid(tid) or tid
+            sw1_aux.append({
+                "rel": rel,
+                "sub_rel": sub_rel,
+                "role": role,
+                "app_tid": app_tid,
+                "size": size_bytes,
+                "version": version,
+            })
+            continue
+
         if not title:
-            title = entry
+            title = pathlib.Path(sub_rel).name if sub_rel else entry
         if tid:
             direct_tids.add(tid)
 
@@ -616,7 +698,7 @@ def scan_installed_games(
         tid_rel = f"switch/flufinx2/{tid}" if tid else ""
         if tid and tid not in layered_tids:
             ch = tid_children.get(tid, set())
-            for f in ("running", "log.txt"):
+            for f in ("running", "log.txt", "game.cfg"):
                 if f in ch:
                     del_paths.append(f"{tid_rel}/{f}")
 
@@ -642,15 +724,44 @@ def scan_installed_games(
             dlc_count=dlc_count,
             is_lz4b=is_lz4b,
             tid_dir_rel=tid_rel,
+            platform="sw2" if is_nup else "sw1",
+            game_folder_rel=sub_rel,
         )
         idx = len(direct_games)
         direct_games.append(g)
 
-        if not fs.is_mtp and content_entries:
+        if is_nup and not fs.is_mtp and content_entries:
             try:
                 local_nup_hashes[idx] = _read_local_nup_file_hashes(fs._local(rel))
             except Exception:
                 local_nup_hashes[idx] = set()
+
+    # Merge Switch 1 update/DLC packages into their owning Direct base game (by Title ID or shared per-game subfolder)
+    for aux in sw1_aux:
+        aux_rel = str(aux["rel"])
+        aux_sub = str(aux["sub_rel"])
+        aux_tid = str(aux["app_tid"])
+        aux_role = str(aux["role"])
+        aux_sz = int(aux["size"])
+        aux_ver = str(aux["version"])
+        owner: InstalledGame | None = None
+        for g in direct_games:
+            if g.platform != "sw1":
+                continue
+            if aux_tid and g.title_id == aux_tid:
+                owner = g
+                break
+            if aux_sub and g.game_folder_rel == aux_sub:
+                owner = g
+                break
+        if owner is not None:
+            owner.size_bytes += aux_sz
+            if aux_rel not in owner.delete_paths:
+                owner.delete_paths.append(aux_rel)
+            if aux_role == "dlc":
+                owner.dlc_count += 1
+            elif aux_role == "update" and aux_ver:
+                owner.version = aux_ver
 
     # 3) On local SD, match exclusive content/<sha256> caches per Direct Load NUP
     if not fs.is_mtp and content_entries and direct_games:
@@ -715,6 +826,13 @@ def uninstall_game(
         removed.append(rel)
         if progress_cb:
             progress_cb(rel, idx, max(1, total))
+
+    # Remove per-game subfolder under games_dir if it is now 100% empty
+    if game.game_folder_rel and not is_protected_save_path(game.game_folder_rel):
+        remaining_gf = fs.list_dir(game.game_folder_rel)
+        if not remaining_gf and fs.stat(game.game_folder_rel)[0]:
+            fs.remove(game.game_folder_rel)
+            removed.append(game.game_folder_rel)
 
     # Only remove <tid> container directory if it is now 100% empty (no save/, no lfs-save/, nothing left!)
     if game.tid_dir_rel:

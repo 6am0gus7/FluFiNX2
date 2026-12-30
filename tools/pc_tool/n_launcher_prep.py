@@ -13,6 +13,7 @@ import json
 import locale
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
@@ -72,10 +73,16 @@ STRINGS: dict[str, dict[str, str]] = {
         "cancel_btn": "Cancelar",
         "mode_auto": "Auto",
         "mode_direct": "Carga directa (SW2)",
+        "mode_direct_sw1": "Carga directa (SW1)",
         "mode_layeredfs": "LayeredFS",
         "badge_direct": "CARGA DIRECTA · SW2",
+        "badge_direct_sw1": "CARGA DIRECTA · SW1",
         "badge_layered": "LAYEREDFS",
         "reason_sw2_native": "Switch 2 nativo",
+        "reason_sw1_direct": "Switch 1 64-bit (Direct)",
+        "reason_sw1_direct_nsz": "Switch 1 64-bit (NSZ → NSP)",
+        "reason_sw1_multiprogram": "Recopilatorio multi-programa",
+        "reason_sw1_sparse": "Sección sparse (LayeredFS)",
         "reason_sw1_container": "Contenedor Switch 1",
         "reason_sw1_title_id": "Title ID Switch 1 (01…)",
         "reason_npdm_nvdrv": "Gráficos Switch 1 (nvdrv)",
@@ -166,10 +173,16 @@ STRINGS: dict[str, dict[str, str]] = {
         "cancel_btn": "Cancel",
         "mode_auto": "Auto",
         "mode_direct": "Direct Load (SW2)",
+        "mode_direct_sw1": "Direct Load (SW1)",
         "mode_layeredfs": "LayeredFS",
         "badge_direct": "DIRECT LOAD · SW2",
+        "badge_direct_sw1": "DIRECT LOAD · SW1",
         "badge_layered": "LAYEREDFS",
         "reason_sw2_native": "Native Switch 2",
+        "reason_sw1_direct": "Switch 1 64-bit (Direct)",
+        "reason_sw1_direct_nsz": "Switch 1 64-bit (NSZ → NSP)",
+        "reason_sw1_multiprogram": "Multi-program collection",
+        "reason_sw1_sparse": "Sparse section (LayeredFS)",
         "reason_sw1_container": "Switch 1 container",
         "reason_sw1_title_id": "Switch 1 Title ID (01…)",
         "reason_npdm_nvdrv": "Switch 1 graphics (nvdrv)",
@@ -260,10 +273,16 @@ STRINGS: dict[str, dict[str, str]] = {
         "cancel_btn": "Cancelar",
         "mode_auto": "Auto",
         "mode_direct": "Loader direto (SW2)",
+        "mode_direct_sw1": "Loader direto (SW1)",
         "mode_layeredfs": "LayeredFS",
         "badge_direct": "LOADER DIRETO · SW2",
+        "badge_direct_sw1": "LOADER DIRETO · SW1",
         "badge_layered": "LAYEREDFS",
         "reason_sw2_native": "Switch 2 nativo",
+        "reason_sw1_direct": "Switch 1 64-bit (Direto)",
+        "reason_sw1_direct_nsz": "Switch 1 64-bit (NSZ → NSP)",
+        "reason_sw1_multiprogram": "Coletânea multi-programa",
+        "reason_sw1_sparse": "Seção sparse (LayeredFS)",
         "reason_sw1_container": "Contêiner Switch 1",
         "reason_sw1_title_id": "Title ID Switch 1 (01…)",
         "reason_npdm_nvdrv": "Gráficos Switch 1 (nvdrv)",
@@ -347,7 +366,14 @@ _BACKEND_PHRASES: list[tuple[str, str, str]] = [
     ("Extraindo overlay compartilhado do Program 0", "Extracting shared Program 0 overlay", "Extrayendo overlay compartido de Program 0"),
     ("Descomprimindo Base (NSZ)", "Decompressing Base (NSZ)", "Descomprimiendo base (NSZ)"),
     ("Descomprimindo Update (NSZ)", "Decompressing Update (NSZ)", "Descomprimiendo actualización (NSZ)"),
+    ("Descomprimindo update NSZ → NSP", "Decompressing update NSZ → NSP", "Descomprimiendo actualización NSZ → NSP"),
+    ("Descomprimindo DLC NSZ → NSP", "Decompressing DLC NSZ → NSP", "Descomprimiendo DLC NSZ → NSP"),
+    ("Descomprimindo NSZ → NSP", "Decompressing NSZ → NSP", "Descomprimiendo NSZ → NSP"),
     ("Descomprimindo NSZ", "Decompressing NSZ", "Descomprimiendo NSZ"),
+    ("Copiando contêiner Switch 1 Direto", "Copying Switch 1 Direct container", "Copiando juego Switch 1 Direct"),
+    ("Copiando update Switch 1", "Copying Switch 1 update", "Copiando actualización Switch 1"),
+    ("Copiando DLC Switch 1", "Copying Switch 1 DLC", "Copiando DLC Switch 1"),
+    ("Switch 1 Direto pronto", "Switch 1 Direct ready", "Switch 1 Direct listo"),
     ("Extração de DLC concluída", "DLC extraction complete", "Extracción de DLC completada"),
     ("Extraindo DLC", "Extracting DLC", "Extrayendo DLC"),
     ("DLC já extraído", "DLC already extracted", "DLC ya extraído"),
@@ -907,19 +933,22 @@ class InstallWorker(QtCore.QThread):
 
                 # --- MTP transfer path ---
                 eff_mode = item.effective_mode()
+                fmt = str(item.info.get("format", "")).lower()
                 eff_fs = "fat32" if self.fs_mode == "auto" else self.fs_mode
                 zcnt = int(item.info.get("zstd_large_count", 0))
                 needs_repack = (
                     eff_mode == "direct"
+                    and fmt == "nup"
                     and self.repack_mode != "never"
                     and (self.repack_mode == "always" or zcnt > 0)
                 )
                 fsize = int(item.info.get("total_bytes", 0))
                 needs_split = eff_fs == "fat32" and fsize >= 0xFFFF0000
 
-                # Fast zero-staging shortcut: single Direct Load .nup with no repack and no FAT32 split
+                # Fast zero-staging shortcut #1: single Direct Load .nup with no repack and no FAT32 split
                 if (
                     eff_mode == "direct"
+                    and fmt == "nup"
                     and item.path.is_file()
                     and int(item.info.get("split_parts", 1)) == 1
                     and not needs_repack
@@ -968,11 +997,141 @@ class InstallWorker(QtCore.QThread):
                     )
                     continue
 
+                # Fast zero-staging shortcut #2: Switch 1 Direct (.nsp/.xci) when all packages are single files <4 GiB and none are .nsz
+                sw1_direct_pkgs: list[tuple[pathlib.Path, str]] = []
+                sw1_can_zero_stage = False
+                if (
+                    eff_mode == "direct"
+                    and fmt in ("nsp", "xci")
+                    and self.sd_target.startswith("mtp:/")
+                    and item.path.is_file()
+                    and int(item.info.get("split_parts", 1)) == 1
+                ):
+                    sw1_direct_pkgs.append((item.path, ""))
+                    if item.update_path:
+                        sw1_direct_pkgs.append((item.update_path, "_update"))
+                    for di, dp in enumerate(item.dlc_paths, 1):
+                        sw1_direct_pkgs.append((dp, f"_dlc{di}"))
+                    sw1_can_zero_stage = True
+                    for p, _suf in sw1_direct_pkgs:
+                        low_p = p.name.lower()
+                        if not p.is_file() or low_p.endswith(".nsz"):
+                            sw1_can_zero_stage = False
+                            break
+                        if eff_fs == "fat32" and p.stat().st_size >= 0xFFFF0000:
+                            sw1_can_zero_stage = False
+                            break
+
+                if sw1_can_zero_stage:
+                    tid = str(item.info.get("base_title_id") or item.info.get("title_id") or "").lower()
+                    raw_folder = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", item.effective_title())
+                    raw_folder = " ".join(raw_folder.split()).strip(" .")[:80].rstrip(" .")
+                    folder_name = raw_folder or tid or item.path.stem
+                    games_rel = self.mtp_games_dir.strip("/")
+                    folder_rel = f"{games_rel}/{folder_name}"
+                    total_all = sum(p.stat().st_size for p, _ in sw1_direct_pkgs) or 1
+                    uploaded_so_far = 0
+                    used_names: set[str] = set()
+                    primary_rel = ""
+
+                    for p, suf in sw1_direct_pkgs:
+                        if self._cancel:
+                            raise RuntimeError("canceled")
+                        fname = p.name
+                        if fname.lower() in used_names:
+                            fname = f"{p.stem}{suf}{p.suffix}"
+                        used_names.add(fname.lower())
+                        dst_rel = f"{folder_rel}/{fname}"
+                        if not primary_rel:
+                            primary_rel = dst_rel
+                        base_off = uploaded_so_far
+
+                        def sw1_cb(stage: str, done: int, _total: int, mbps: float, r: int = row_idx, off: int = base_off) -> None:
+                            pct = min(100.0, ((off + done) * 100.0) / total_all)
+                            self.item_progress.emit(r, stage, pct, mbps)
+
+                        uploaded_so_far += mtp_backend.upload_single_file_to_mtp(
+                            p,
+                            self.sd_target,
+                            dst_rel,
+                            sw1_cb,
+                            lambda: self._cancel,
+                            self._mtp_proc,
+                        )
+
+                    # Merge sw1_mode=direct into remote switch/flufinx2/<tid>/game.cfg (preserving existing keys)
+                    if tid:
+                        cfg_rel = f"switch/flufinx2/{tid}/game.cfg"
+                        existing_raw = mtp_backend.read_mtp_file(self.sd_target, cfg_rel)
+                        cfg_kv = sd_manager._parse_kv_text(existing_raw)
+                        cfg_kv["sw1_mode"] = "direct"
+                        cfg_bytes = "".join(f"{k}={v}\n" for k, v in cfg_kv.items()).encode("utf-8")
+                        with tempfile.NamedTemporaryFile(prefix="flufinx2_gcfg_", delete=False) as tf:
+                            tf.write(cfg_bytes)
+                            tmp_cfg = pathlib.Path(tf.name)
+                        try:
+                            mtp_backend.upload_single_file_to_mtp(
+                                tmp_cfg,
+                                self.sd_target,
+                                cfg_rel,
+                                lambda *_a: None,
+                                lambda: self._cancel,
+                                self._mtp_proc,
+                            )
+                        finally:
+                            tmp_cfg.unlink(missing_ok=True)
+
+                    eff_icon = item.effective_icon_path()
+                    if eff_icon and eff_icon.is_file() and tid:
+                        try:
+                            mtp_backend.upload_single_file_to_mtp(
+                                eff_icon,
+                                self.sd_target,
+                                f"switch/flufinx2/cache/{tid}.jpg",
+                                lambda *_a: None,
+                                lambda: self._cancel,
+                                self._mtp_proc,
+                            )
+                        except Exception:
+                            pass
+
+                    ok_count += 1
+                    self.item_done.emit(
+                        row_idx,
+                        True,
+                        "",
+                        {
+                            "mode": "direct",
+                            "sw1_direct": True,
+                            "output_path": f"{self.sd_target.rstrip('/')}/{primary_rel}",
+                            "output_bytes": uploaded_so_far,
+                            "repacked_files": 0,
+                            "dlcs_installed": len(item.dlc_paths),
+                        },
+                    )
+                    continue
+
                 # 2-phase MTP pipeline: stage on disk-backed storage (never /tmp tmpfs!), then stream over MTP
-                staging_base = mtp_backend.choose_staging_root(item.path, fsize)
+                est_stage = fsize * (2 if fmt == "nsz" else 1)
+                if item.update_path and item.update_path.exists():
+                    us = item.update_path.stat().st_size if item.update_path.is_file() else 0
+                    est_stage += us * (2 if item.update_path.name.lower().endswith(".nsz") else 1)
+                for dp in item.dlc_paths:
+                    if dp.exists() and dp.is_file():
+                        est_stage += dp.stat().st_size * (2 if dp.name.lower().endswith(".nsz") else 1)
+                staging_base = mtp_backend.choose_staging_root(item.path, est_stage)
                 stage_sd = staging_base / f"job_{uuid.uuid4().hex[:10]}"
                 stage_sd.mkdir(parents=True, exist_ok=True)
                 try:
+                    # Preserve any existing remote game.cfg keys (e.g. mode=docked) when nx2-prep updates game.cfg
+                    tid_stage = str(item.info.get("base_title_id") or item.info.get("title_id") or "").lower()
+                    if tid_stage and eff_mode == "direct" and fmt != "nup":
+                        remote_cfg = mtp_backend.read_mtp_file(self.sd_target, f"switch/flufinx2/{tid_stage}/game.cfg")
+                        if remote_cfg:
+                            local_cfg = stage_sd / "switch" / "flufinx2" / tid_stage / "game.cfg"
+                            local_cfg.parent.mkdir(parents=True, exist_ok=True)
+                            local_cfg.write_bytes(remote_cfg)
+
                     ok, err, payload = self._run_nx2_prep(
                         row_idx, item, stage_sd, eff_fs, self.mtp_games_dir, 0.5
                     )
@@ -2159,7 +2318,10 @@ class MainWindow(QtWidgets.QMainWindow):
             top_line.addWidget(title_lbl)
 
             eff_mode = item.effective_mode()
-            badge = QtWidgets.QLabel(self.tr_s("badge_direct") if eff_mode == "direct" else self.tr_s("badge_layered"))
+            fmt_low = str(item.info.get("format", "")).lower()
+            is_sw1_direct = eff_mode == "direct" and fmt_low != "nup"
+            badge_key = "badge_direct_sw1" if is_sw1_direct else ("badge_direct" if eff_mode == "direct" else "badge_layered")
+            badge = QtWidgets.QLabel(self.tr_s(badge_key))
             badge.setObjectName("badgeDirect" if eff_mode == "direct" else "badgeLayered")
             top_line.addWidget(badge)
             top_line.addStretch(1)
@@ -2222,8 +2384,12 @@ class MainWindow(QtWidgets.QMainWindow):
             right.setSpacing(6)
             mode_cb = QtWidgets.QComboBox()
             mode_cb.addItem(self.tr_s("mode_auto"), "auto")
-            if item.info.get("format") == "nup":
+            npdm_info = item.info.get("npdm") if isinstance(item.info.get("npdm"), dict) else {}
+            is_32bit = bool(npdm_info.get("valid")) and not bool(npdm_info.get("is_64bit", True))
+            if fmt_low == "nup":
                 mode_cb.addItem(self.tr_s("mode_direct"), "direct")
+            elif fmt_low in ("nsp", "xci", "nsz") and not is_32bit and not item.program_nca:
+                mode_cb.addItem(self.tr_s("mode_direct_sw1"), "direct")
             mode_cb.addItem(self.tr_s("mode_layeredfs"), "layeredfs")
             mi = mode_cb.findData(item.mode_override)
             if mi >= 0:
@@ -2551,7 +2717,12 @@ class MainWindow(QtWidgets.QMainWindow):
             title_lbl.setStyleSheet("font-size:14px; font-weight:700; color:#FFFFFF;")
             top_line.addWidget(title_lbl)
 
-            badge = QtWidgets.QLabel(self.tr_s("badge_direct") if g.mode == "direct" else self.tr_s("badge_layered"))
+            inst_badge_key = (
+                "badge_direct_sw1"
+                if (g.mode == "direct" and g.platform == "sw1")
+                else ("badge_direct" if g.mode == "direct" else "badge_layered")
+            )
+            badge = QtWidgets.QLabel(self.tr_s(inst_badge_key))
             badge.setObjectName("badgeDirect" if g.mode == "direct" else "badgeLayered")
             top_line.addWidget(badge)
 
