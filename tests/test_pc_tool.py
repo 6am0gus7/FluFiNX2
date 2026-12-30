@@ -700,6 +700,460 @@ class PcToolTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             sd_manager.uninstall_game(str(sd), glfs_blocked)
 
+    # ------------------------------------------------------------------
+    # Pure-Python AES-128 helpers for synthetic Switch 1 NSP/NSZ fixtures
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _aes_sbox() -> bytes:
+        return bytes([
+            0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+            0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+            0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+            0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+            0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+            0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+            0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+            0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+            0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+            0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+            0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+            0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+            0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+            0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+            0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+            0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16,
+        ])
+
+    @classmethod
+    def _aes_expand(cls, key: bytes) -> list[bytes]:
+        sbox = cls._aes_sbox()
+        rcon = (0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36)
+        rk = bytearray(key)
+        for i in range(4, 44):
+            t = bytearray(rk[(i - 1) * 4 : i * 4])
+            if i % 4 == 0:
+                t = bytearray([sbox[t[1]] ^ rcon[i // 4], sbox[t[2]], sbox[t[3]], sbox[t[0]]])
+            prev = rk[(i - 4) * 4 : (i - 3) * 4]
+            rk.extend(prev[j] ^ t[j] for j in range(4))
+        return [bytes(rk[r * 16 : (r + 1) * 16]) for r in range(11)]
+
+    @classmethod
+    def _aes_enc_block(cls, rks: list[bytes], block: bytes) -> bytes:
+        sbox = cls._aes_sbox()
+        s = bytearray(block[i] ^ rks[0][i] for i in range(16))
+        for r in range(1, 11):
+            for i in range(16):
+                s[i] = sbox[s[i]]
+            s[1], s[5], s[9], s[13] = s[5], s[9], s[13], s[1]
+            s[2], s[10], s[6], s[14] = s[10], s[2], s[14], s[6]
+            s[15], s[11], s[7], s[3] = s[11], s[7], s[3], s[15]
+            if r < 10:
+                for c in range(4):
+                    o = c * 4
+                    a0, a1, a2, a3 = s[o], s[o + 1], s[o + 2], s[o + 3]
+                    x = a0 ^ a1 ^ a2 ^ a3
+                    xt = lambda v: ((v << 1) ^ (0x1B if (v & 0x80) else 0)) & 0xFF
+                    s[o] ^= x ^ xt(a0 ^ a1)
+                    s[o + 1] ^= x ^ xt(a1 ^ a2)
+                    s[o + 2] ^= x ^ xt(a2 ^ a3)
+                    s[o + 3] ^= x ^ xt(a3 ^ a0)
+            rk = rks[r]
+            for i in range(16):
+                s[i] ^= rk[i]
+        return bytes(s)
+
+    @classmethod
+    def _aes_xts_encrypt(cls, key32: bytes, data: bytes) -> bytes:
+        rk_data = cls._aes_expand(key32[:16])
+        rk_tweak = cls._aes_expand(key32[16:])
+        out = bytearray(data)
+        for sec in range(len(out) // 0x200):
+            tweak = bytearray(b"\x00" * 8 + sec.to_bytes(8, "big"))
+            tweak = bytearray(cls._aes_enc_block(rk_tweak, bytes(tweak)))
+            base = sec * 0x200
+            for b in range(0, 0x200, 16):
+                blk = bytes(out[base + b + i] ^ tweak[i] for i in range(16))
+                enc = cls._aes_enc_block(rk_data, blk)
+                for i in range(16):
+                    out[base + b + i] = enc[i] ^ tweak[i]
+                carry = 0
+                for i in range(16):
+                    nxt = (tweak[i] >> 7) & 1
+                    tweak[i] = ((tweak[i] << 1) | carry) & 0xFF
+                    carry = nxt
+                if carry:
+                    tweak[0] ^= 0x87
+        return bytes(out)
+
+    @classmethod
+    def _aes_ctr_crypt(cls, key16: bytes, upper_ctr_be: bytes, nca_off: int, data: bytes) -> bytes:
+        rks = cls._aes_expand(key16)
+        out = bytearray(data)
+        blk = nca_off >> 4
+        assert (nca_off & 15) == 0
+        for off in range(0, len(out), 16):
+            iv = upper_ctr_be + blk.to_bytes(8, "big")
+            ks = cls._aes_enc_block(rks, iv)
+            n = min(16, len(out) - off)
+            for i in range(n):
+                out[off + i] ^= ks[i]
+            blk += 1
+        return bytes(out)
+
+    @staticmethod
+    def _make_pfs0(entries: list[tuple[str, bytes]]) -> bytes:
+        str_tab = bytearray()
+        offs: list[int] = []
+        for name, _ in entries:
+            offs.append(len(str_tab))
+            str_tab.extend(name.encode("utf-8") + b"\x00")
+        while (0x10 + len(entries) * 0x18 + len(str_tab)) & 0x1F:
+            str_tab.append(0)
+        hdr = bytearray(0x10 + len(entries) * 0x18 + len(str_tab))
+        hdr[0:4] = b"PFS0"
+        struct.pack_into("<III", hdr, 4, len(entries), len(str_tab), 0)
+        rel = 0
+        for i, (_, data) in enumerate(entries):
+            struct.pack_into("<QQII", hdr, 0x10 + i * 0x18, rel, len(data), offs[i], 0)
+            rel += len(data)
+        hdr[0x10 + len(entries) * 0x18 :] = str_tab
+        return bytes(hdr) + b"".join(d for _, d in entries)
+
+    @staticmethod
+    def _make_flat_romfs(files: list[tuple[str, bytes]]) -> bytes:
+        data_blob = bytearray()
+        fmeta = bytearray()
+        f_off = 0
+        for idx, (name, payload) in enumerate(files):
+            nb = name.encode("utf-8")
+            rec_sz = (0x20 + len(nb) + 3) & ~3
+            next_sib = (len(fmeta) + rec_sz) if idx + 1 < len(files) else 0xFFFFFFFF
+            rec = bytearray(rec_sz)
+            struct.pack_into("<IIQQII", rec, 0, 0, next_sib, f_off, len(payload), 0xFFFFFFFF, len(nb))
+            rec[0x20 : 0x20 + len(nb)] = nb
+            fmeta.extend(rec)
+            data_blob.extend(payload)
+            f_off += len(payload)
+        dmeta = bytearray(0x18)
+        struct.pack_into("<IIIIII", dmeta, 0, 0, 0xFFFFFFFF, 0xFFFFFFFF, 0 if files else 0xFFFFFFFF, 0xFFFFFFFF, 0)
+        dhash = struct.pack("<I", 0)
+        fhash = struct.pack("<I", 0 if files else 0xFFFFFFFF)
+        hdr = bytearray(0x50)
+        struct.pack_into("<Q", hdr, 0x00, 0x50)
+        pos = 0x50
+        struct.pack_into("<QQ", hdr, 0x08, pos, len(dhash)); pos += len(dhash)
+        struct.pack_into("<QQ", hdr, 0x18, pos, len(dmeta)); pos += len(dmeta)
+        struct.pack_into("<QQ", hdr, 0x28, pos, len(fhash)); pos += len(fhash)
+        struct.pack_into("<QQ", hdr, 0x38, pos, len(fmeta)); pos += len(fmeta)
+        data_off = (pos + 0x1F) & ~0x1F
+        struct.pack_into("<Q", hdr, 0x48, data_off)
+        out = bytearray(hdr + dhash + dmeta + fhash + fmeta)
+        out.extend(b"\x00" * (data_off - len(out)))
+        out.extend(data_blob)
+        return bytes(out)
+
+    @classmethod
+    def _build_synthetic_sw1_nca(
+        cls,
+        header_key: bytes,
+        kak_app0: bytes,
+        body_key: bytes,
+        title_id: int,
+        ctype: int,
+        exefs_pfs0: bytes | None = None,
+        romfs_img: bytes | None = None,
+    ) -> tuple[bytes, list[tuple[int, int, bytes]]]:
+        """Returns (encrypted_nca_bytes, list of (offset, size, upper_ctr_be) for encrypted sections)."""
+        hdr = bytearray(0x4000)
+        hdr[0x200:0x204] = b"NCA3"
+        hdr[0x205] = ctype
+        hdr[0x206] = 1
+        struct.pack_into("<Q", hdr, 0x210, title_id)
+        # Encrypted key area slot 2 at +0x320 = AES-ECB-encrypt(kak_app0, body_key)
+        hdr[0x320:0x330] = cls._aes_enc_block(cls._aes_expand(kak_app0), body_key)
+
+        body = bytearray()
+        enc_sections: list[tuple[int, int, bytes]] = []
+        sec_idx = 0
+        cur_off = 0x4000
+
+        if exefs_pfs0 is not None:
+            padded = exefs_pfs0 + b"\x00" * (((len(exefs_pfs0) + 0x1FF) & ~0x1FF) - len(exefs_pfs0))
+            mstart = cur_off // 0x200
+            mend = (cur_off + len(padded)) // 0x200
+            struct.pack_into("<II", hdr, 0x240 + sec_idx * 0x10, mstart, mend)
+            fsh = 0x400 + sec_idx * 0x200
+            hdr[fsh + 0] = 2
+            hdr[fsh + 2] = 1  # PFS0/ExeFS
+            hdr[fsh + 3] = 2  # PFS0 hash type
+            hdr[fsh + 4] = 3  # AES-CTR
+            struct.pack_into("<QQ", hdr, fsh + 0x40, 0, len(exefs_pfs0))
+            ctr_le = bytes([1, 2, 3, 4, 5, 6, 7, 8])
+            hdr[fsh + 0x140 : fsh + 0x148] = ctr_le
+            ctr_be = ctr_le[::-1]
+            body.extend(cls._aes_ctr_crypt(body_key, ctr_be, cur_off, padded))
+            enc_sections.append((cur_off, len(padded), ctr_be))
+            cur_off += len(padded)
+            sec_idx += 1
+
+        if romfs_img is not None:
+            padded = romfs_img + b"\x00" * (((len(romfs_img) + 0x1FF) & ~0x1FF) - len(romfs_img))
+            mstart = cur_off // 0x200
+            mend = (cur_off + len(padded)) // 0x200
+            struct.pack_into("<II", hdr, 0x240 + sec_idx * 0x10, mstart, mend)
+            fsh = 0x400 + sec_idx * 0x200
+            hdr[fsh + 0] = 2
+            hdr[fsh + 2] = 0  # RomFS
+            hdr[fsh + 3] = 3  # IVFC
+            hdr[fsh + 4] = 3  # AES-CTR
+            hdr[fsh + 0x08 : fsh + 0x0C] = b"IVFC"
+            struct.pack_into("<QQ", hdr, fsh + 0x90, 0, len(romfs_img))
+            ctr_le = bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
+            hdr[fsh + 0x140 : fsh + 0x148] = ctr_le
+            ctr_be = ctr_le[::-1]
+            body.extend(cls._aes_ctr_crypt(body_key, ctr_be, cur_off, padded))
+            enc_sections.append((cur_off, len(padded), ctr_be))
+            cur_off += len(padded)
+            sec_idx += 1
+
+        enc_hdr = cls._aes_xts_encrypt(header_key, bytes(hdr[:0xC00])) + bytes(hdr[0xC00:])
+        return enc_hdr + bytes(body), enc_sections
+
+    @classmethod
+    def _build_synthetic_control_nca(
+        cls, header_key: bytes, kak_app0: bytes, body_key: bytes, title_id: int, title: str, version: str
+    ) -> bytes:
+        nacp = bytearray(0x4000)
+        tb = title.encode("utf-8")
+        nacp[0 : len(tb)] = tb
+        pb = b"FluFiTestPub"
+        nacp[0x200 : 0x200 + len(pb)] = pb
+        vb = version.encode("utf-8")
+        nacp[0x3060 : 0x3060 + len(vb)] = vb
+        icon = b"\xff\xd8\xff\xe0" + b"SYNTH_SW1_ICON" + b"\x00" * 80 + b"\xff\xd9"
+        romfs = cls._make_flat_romfs([("control.nacp", bytes(nacp)), ("icon_AmericanEnglish.dat", icon)])
+        nca, _ = cls._build_synthetic_sw1_nca(header_key, kak_app0, body_key, title_id, 2, romfs_img=romfs)
+        return nca
+
+    def test_09_sw1_direct_64bit_32bit_and_sd_manager(self) -> None:
+        header_key = bytes(range(1, 33))
+        kak_app0 = bytes(range(0x10, 0x20))
+        body_key = bytes(range(0x40, 0x50))
+        keys_path = self.root / "prod.keys"
+        keys_path.write_text(
+            f"header_key = {header_key.hex()}\n"
+            f"key_area_key_application_00 = {kak_app0.hex()}\n",
+            encoding="utf-8",
+        )
+
+        # Build 64-bit base SW1 NSP, 32-bit base SW1 NSP, Update NSP, and DLC NSP
+        tid64 = 0x0100ABCD00001000
+        nso, _ = make_nso()
+        exefs64 = self._make_pfs0([("main", nso), ("main.npdm", make_npdm(is_64bit=True, aspace=3))])
+        romfs64 = self._make_flat_romfs([("hello.txt", b"SW1_DIRECT_PAYLOAD" * 600)])
+        prog64, _ = self._build_synthetic_sw1_nca(header_key, kak_app0, body_key, tid64, 0, exefs64, romfs64)
+        ctrl64 = self._build_synthetic_control_nca(header_key, kak_app0, body_key, tid64, "Synthetic SW1 Hero", "1.0.0")
+        nsp64 = self.root / "Synthetic_SW1_Hero.nsp"
+        nsp64.write_bytes(self._make_pfs0([("prog64.nca", prog64), ("ctrl64.nca", ctrl64)]))
+
+        tid32 = 0x0100ABCD00002000
+        exefs32 = self._make_pfs0([("main", nso), ("main.npdm", make_npdm(is_64bit=False, aspace=1))])
+        prog32, _ = self._build_synthetic_sw1_nca(header_key, kak_app0, body_key, tid32, 0, exefs32, romfs64)
+        ctrl32 = self._build_synthetic_control_nca(header_key, kak_app0, body_key, tid32, "Synthetic SW1 32bit", "1.0.0")
+        nsp32 = self.root / "Synthetic_SW1_32bit.nsp"
+        nsp32.write_bytes(self._make_pfs0([("prog32.nca", prog32), ("ctrl32.nca", ctrl32)]))
+
+        upd_tid = tid64 | 0x800
+        ctrl_upd = self._build_synthetic_control_nca(header_key, kak_app0, body_key, upd_tid, "Synthetic SW1 Hero", "1.2.0")
+        nsp_upd = self.root / "Synthetic_SW1_Hero_v1.2.0.nsp"
+        nsp_upd.write_bytes(self._make_pfs0([("ctrl_upd.nca", ctrl_upd)]))
+
+        dlc_tid = (tid64 + 0x1000) | 0x001
+        dlc_romfs = self._make_flat_romfs([("dlc.bin", b"DLC_CONTENT" * 100)])
+        dlc_nca, _ = self._build_synthetic_sw1_nca(header_key, kak_app0, body_key, dlc_tid, 4, romfs_img=dlc_romfs)
+        nsp_dlc = self.root / "Synthetic_SW1_Hero_DLC1.nsp"
+        nsp_dlc.write_bytes(self._make_pfs0([("dlc1.nca", dlc_nca)]))
+
+        # 1) Inspect 64-bit -> auto recommends Direct SW1
+        ev64 = run_prep("inspect", str(nsp64), "--keys", str(keys_path))
+        self.assertEqual(ev64["format"], "nsp")
+        self.assertEqual(ev64["recommended_mode"], "direct")
+        self.assertEqual(ev64["reason"], "sw1_direct")
+        self.assertTrue(ev64["npdm"]["valid"])
+        self.assertTrue(ev64["npdm"]["is_64bit"])
+
+        # 2) Inspect 32-bit -> auto recommends LayeredFS and direct install is refused
+        ev32 = run_prep("inspect", str(nsp32), "--keys", str(keys_path))
+        self.assertEqual(ev32["recommended_mode"], "layeredfs")
+        self.assertEqual(ev32["reason"], "npdm_32bit")
+        self.assertFalse(ev32["npdm"]["is_64bit"])
+
+        sd = self.root / "sd_sw1_direct"
+        (sd / "switch" / "flufinx2").mkdir(parents=True)
+        (sd / "switch" / "flufinx2" / "menu.cfg").write_text("games=/Games/Switch2\n", encoding="utf-8")
+        (sd / "switch" / "prod.keys").write_text(keys_path.read_text(encoding="utf-8"), encoding="utf-8")
+
+        proc_bad = subprocess.run(
+            [str(EXE), "install", str(nsp32), "--sd", str(sd), "--mode", "direct", "--keys", str(keys_path)],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertNotEqual(proc_bad.returncode, 0)
+        self.assertIn("32-bit", json.loads(proc_bad.stdout.strip().splitlines()[-1])["message"])
+
+        # Pre-seed an existing save and per-game mode=docked setting to verify both are preserved!
+        tid_hex = f"{tid64:016x}"
+        tid_dir = sd / "switch" / "flufinx2" / tid_hex
+        (tid_dir / "save").mkdir(parents=True)
+        (tid_dir / "save" / "slot.bin").write_bytes(b"KEEP_SW1_DIRECT_SAVE")
+        (tid_dir / "game.cfg").write_text("mode=docked\n", encoding="utf-8")
+
+        # 3) Install 64-bit SW1 + update + DLC in Auto mode with small FAT32 part size (tests splitting too!)
+        done = run_prep(
+            "install", str(nsp64),
+            "--sd", str(sd),
+            "--mode", "auto",
+            "--fs", "fat32",
+            "--part-size", "16384",
+            "--keys", str(keys_path),
+            "--update", str(nsp_upd),
+            "--dlc", str(nsp_dlc),
+        )
+        self.assertEqual(done["type"], "done")
+        self.assertEqual(done["mode"], "direct")
+        self.assertTrue(done["sw1_direct"])
+        self.assertTrue(done["split_fat32"])
+        self.assertEqual(done["dlcs_installed"], 1)
+
+        game_folder = sd / "Games" / "Switch2" / "Synthetic SW1 Hero"
+        self.assertTrue(game_folder.is_dir())
+        base_out = game_folder / "Synthetic_SW1_Hero.nsp"
+        self.assertTrue(base_out.is_dir())  # split into 00, 01...
+        self.assertTrue((base_out / "00").is_file() and (base_out / "01").is_file())
+        self.assertTrue((game_folder / "Synthetic_SW1_Hero_v1.2.0.nsp").exists())
+        self.assertTrue((game_folder / "Synthetic_SW1_Hero_DLC1.nsp").exists())
+
+        # game.cfg preserved mode=docked and added sw1_mode=direct
+        gcfg = (tid_dir / "game.cfg").read_text(encoding="utf-8")
+        self.assertIn("mode=docked", gcfg)
+        self.assertIn("sw1_mode=direct", gcfg)
+        self.assertTrue((sd / "switch" / "flufinx2" / "cache" / f"{tid_hex}.jpg").is_file())
+
+        # 4) sd_manager discovers the subfolder SW1 Direct game + groups update & DLC, and uninstall preserves save!
+        sys.path.insert(0, str(ROOT / "tools" / "pc_tool"))
+        import sd_manager
+
+        summary = sd_manager.scan_installed_games(str(sd), EXE, self.root / "ic_sw1")
+        self.assertEqual(len(summary.games), 1, summary.games)
+        g = summary.games[0]
+        self.assertEqual(g.mode, "direct")
+        self.assertEqual(g.platform, "sw1")
+        self.assertEqual(g.title_id, tid_hex)
+        self.assertEqual(g.dlc_count, 1)
+        self.assertEqual(g.version, "1.2.0")
+        self.assertTrue(g.has_save)
+        self.assertEqual(g.game_folder_rel, "Games/Switch2/Synthetic SW1 Hero")
+
+        sd_manager.uninstall_game(str(sd), g)
+        self.assertFalse(game_folder.exists())
+        self.assertTrue((tid_dir / "save" / "slot.bin").is_file())
+        self.assertEqual((tid_dir / "save" / "slot.bin").read_bytes(), b"KEEP_SW1_DIRECT_SAVE")
+
+    def test_10_sw1_direct_nsz_decompress_and_roundtrip(self) -> None:
+        header_key = bytes(range(1, 33))
+        kak_app0 = bytes(range(0x10, 0x20))
+        body_key = bytes(range(0x60, 0x70))
+        keys_path = self.root / "prod_nsz.keys"
+        keys_path.write_text(
+            f"header_key = {header_key.hex()}\n"
+            f"key_area_key_application_00 = {kak_app0.hex()}\n",
+            encoding="utf-8",
+        )
+
+        tid = 0x0100CAFE00001000
+        nso, _ = make_nso()
+        exefs_raw = self._make_pfs0([("main", nso), ("main.npdm", make_npdm(is_64bit=True, aspace=3))])
+        exefs_pad = exefs_raw + b"\x00" * (((len(exefs_raw) + 0x1FF) & ~0x1FF) - len(exefs_raw))
+        romfs_raw = self._make_flat_romfs([("verify.txt", b"NSZ_ROUNDTRIP_OK_1234567890" * 500)])
+        romfs_pad = romfs_raw + b"\x00" * (((len(romfs_raw) + 0x1FF) & ~0x1FF) - len(romfs_raw))
+
+        # Build the reference encrypted NCA first, then wrap it as a standard NCZ (NCZSECTN + NCZBLOCK + zstd_raw)
+        ref_nca, enc_secs = self._build_synthetic_sw1_nca(header_key, kak_app0, body_key, tid, 0, exefs_raw, romfs_raw)
+        plain_body = exefs_pad + romfs_pad
+        assert len(ref_nca) == 0x4000 + len(plain_body)
+
+        ncz_sectn = bytearray(b"NCZSECTN" + struct.pack("<Q", len(enc_secs)))
+        for off, sz, ctr_be in enc_secs:
+            ncz_sectn.extend(struct.pack("<QQQQ", off, sz, 3, 0))
+            ncz_sectn.extend(body_key)
+            ncz_sectn.extend(ctr_be + b"\x00" * 8)
+
+        # Split plaintext into 16 KiB NCZBLOCK chunks compressed with zstd_raw
+        block_exp = 14  # 16384 B
+        block_sz = 1 << block_exp
+        comp_blocks: list[bytes] = []
+        for pos in range(0, len(plain_body), block_sz):
+            comp_blocks.append(zstd_raw(plain_body[pos : pos + block_sz]))
+        ncz_block = bytearray(b"NCZBLOCK")
+        ncz_block.extend(bytes([2, 1, 0, block_exp]))
+        ncz_block.extend(struct.pack("<IQ", len(comp_blocks), len(plain_body)))
+        for cb in comp_blocks:
+            ncz_block.extend(struct.pack("<I", len(cb)))
+
+        ncz_bytes = ref_nca[:0x4000] + bytes(ncz_sectn) + bytes(ncz_block) + b"".join(comp_blocks)
+        ctrl_nca = self._build_synthetic_control_nca(header_key, kak_app0, body_key, tid, "Synthetic NSZ Title", "2.0.0")
+        nsz_path = self.root / "Synthetic_NSZ_Title.nsz"
+        nsz_bytes = self._make_pfs0([("prog.ncz", ncz_bytes), ("ctrl.nca", ctrl_nca)])
+        nsz_path.write_bytes(nsz_bytes)
+        orig_sha = hashlib.sha256(nsz_bytes).hexdigest()
+
+        # 1) Inspect NSZ -> auto recommends Direct SW1 with sw1_direct_nsz reason
+        ev = run_prep("inspect", str(nsz_path), "--keys", str(keys_path))
+        self.assertEqual(ev["format"], "nsz")
+        self.assertEqual(ev["recommended_mode"], "direct")
+        self.assertEqual(ev["reason"], "sw1_direct_nsz")
+        self.assertTrue(ev["npdm"]["valid"] and ev["npdm"]["is_64bit"])
+
+        # 2) Install NSZ in Auto mode (FAT32 split) -> original NSZ preserved, output NSP split & bit-exact!
+        sd = self.root / "sd_nsz"
+        (sd / "switch" / "flufinx2").mkdir(parents=True)
+        (sd / "switch" / "flufinx2" / "menu.cfg").write_text("games=/Games/Switch2\n", encoding="utf-8")
+        done = run_prep(
+            "install", str(nsz_path),
+            "--sd", str(sd),
+            "--mode", "auto",
+            "--fs", "fat32",
+            "--part-size", "16384",
+            "--keys", str(keys_path),
+        )
+        self.assertEqual(done["mode"], "direct")
+        self.assertEqual(done["decompressed_nsz"], 1)
+        self.assertTrue(done["split_fat32"])
+        # Original NSZ is 100% untouched!
+        self.assertEqual(hashlib.sha256(nsz_path.read_bytes()).hexdigest(), orig_sha)
+
+        out_nsp = pathlib.Path(done["output_path"])
+        self.assertEqual(out_nsp.name, "Synthetic_NSZ_Title.nsp")
+        self.assertTrue(out_nsp.is_dir())  # split parts 00, 01...
+
+        # 3) Roundtrip inspect + full LayeredFS decryption on the generated split .nsp!
+        ev_r = run_prep("inspect", str(out_nsp), "--keys", str(keys_path))
+        self.assertEqual(ev_r["format"], "nsp")
+        self.assertEqual(ev_r["title_id"], f"{tid:016x}")
+        self.assertEqual(ev_r["title"], "Synthetic NSZ Title")
+        self.assertTrue(ev_r["npdm"]["is_64bit"])
+
+        sd_verify = self.root / "sd_nsz_roundtrip_verify"
+        run_prep(
+            "install", str(out_nsp),
+            "--sd", str(sd_verify),
+            "--mode", "layeredfs",
+            "--fs", "exfat",
+            "--keys", str(keys_path),
+        )
+        gdir = sd_verify / "switch" / "flufinx2" / f"{tid:016x}" / "game"
+        self.assertEqual((gdir / "exefs" / "main").read_bytes(), nso)
+        self.assertIn(b"NSZ_ROUNDTRIP_OK_1234567890", (gdir / "romfs.bin").read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

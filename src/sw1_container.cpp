@@ -308,11 +308,8 @@ bool extract_control_romfs(const Input& in, uint64_t nca_base, const uint8_t hdr
     return got_nacp;
 }
 
-} // namespace
-
-void aes128_ecb_encrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) {
-    uint8_t rk[176], s[16];
-    key_expand(key, rk);
+void aes128_ecb_encrypt_rk(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16]) {
+    uint8_t s[16];
     std::memcpy(s, in, 16);
     add_rk(s, rk);
     for (int r = 1; r <= 10; ++r) {
@@ -334,6 +331,14 @@ void aes128_ecb_encrypt_block(const uint8_t key[16], const uint8_t in[16], uint8
         add_rk(s, rk + r * 16);
     }
     std::memcpy(out, s, 16);
+}
+
+} // namespace
+
+void aes128_ecb_encrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) {
+    uint8_t rk[176];
+    key_expand(key, rk);
+    aes128_ecb_encrypt_rk(rk, in, out);
 }
 
 void aes128_ecb_decrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) {
@@ -385,11 +390,13 @@ void aes128_xts_decrypt(const uint8_t key[32], uint64_t start_sector, uint8_t* d
 }
 
 void aes128_ctr_crypt(const uint8_t key[16], const uint8_t iv_in[16], uint8_t* data, size_t size) {
+    uint8_t rk[176];
+    key_expand(key, rk);
     uint8_t ctr[16];
     std::memcpy(ctr, iv_in, 16);
     for (size_t off = 0; off < size; off += 16) {
         uint8_t ks[16];
-        aes128_ecb_encrypt_block(key, ctr, ks);
+        aes128_ecb_encrypt_rk(rk, ctr, ks);
         const size_t n = std::min<size_t>(16, size - off);
         for (size_t i = 0; i < n; ++i) data[off + i] ^= ks[i];
         for (int i = 15; i >= 0; --i) {
@@ -3761,6 +3768,554 @@ bool extract_sw1_shared_romfs_overlay(const Input& input, const KeySet& keys,
         out.owner_programs.push_back(op->nca_name);
     }
 
+    return true;
+}
+
+bool read_sw1_program_npdm(const Input& input, const KeySet& keys, std::vector<uint8_t>& out_npdm,
+                           bool& out_has_sparse, std::string& error) {
+    out_npdm.clear();
+    out_has_sparse = false;
+    if (!keys.has_header_key) {
+        error = tr("Chave header_key ausente em prod.keys",
+                   "Missing header_key in prod.keys",
+                   "Falta header_key en prod.keys");
+        return false;
+    }
+
+    std::vector<Entry> entries;
+    if (!parse_container_entries(input, entries, error)) return false;
+
+    std::map<std::array<uint8_t, 16>, std::array<uint8_t, 16>> tickets;
+    collect_tickets(input, entries, tickets);
+
+    auto hdr_is_bktr = [](const uint8_t h[0xC00]) {
+        for (int i = 0; i < 4; ++i) {
+            if (!rd32(h + 0x244 + i * 0x10)) continue;
+            if (BktrPatch::is_bktr(h + 0x400 + i * 0x200)) return true;
+        }
+        return false;
+    };
+
+    Entry prog_entry{};
+    uint8_t prog_hdr[0xC00]{};
+    bool has_prog = false, prog_is_ncz = false;
+    for (const auto& e : entries) {
+        const std::string low = lower_ascii(e.name);
+        const bool is_nca = low.size() > 4 && low.substr(low.size() - 4) == ".nca";
+        const bool is_ncz = low.size() > 4 && low.substr(low.size() - 4) == ".ncz";
+        if ((!is_nca && !is_ncz) || e.size < 0xC00) continue;
+        auto hdr = input.read(e.offset, 0xC00);
+        aes128_xts_decrypt(keys.header_key.data(), 0, hdr.data(), hdr.size());
+        if (std::memcmp(hdr.data() + 0x200, "NCA3", 4) != 0 && std::memcmp(hdr.data() + 0x200, "NCA2", 4) != 0) continue;
+        if (hdr[0x205] != 0) continue; // Program NCA only
+        if (hdr_is_bktr(hdr.data())) continue;
+        if (!has_prog || e.size > prog_entry.size) {
+            prog_entry = e;
+            std::memcpy(prog_hdr, hdr.data(), 0xC00);
+            has_prog = true;
+            prog_is_ncz = is_ncz;
+        }
+    }
+    if (!has_prog) {
+        error = tr("NCA/NCZ de programa não encontrado",
+                   "Program NCA/NCZ not found",
+                   "NCA/NCZ de programa no encontrado");
+        return false;
+    }
+
+    int exefs_sec = -1;
+    uint64_t exefs_off = 0, exefs_size = 0;
+    bool exefs_enc = true;
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t mstart = rd32(prog_hdr + 0x240 + i * 0x10);
+        const uint32_t mend = rd32(prog_hdr + 0x244 + i * 0x10);
+        if (mend <= mstart) continue;
+        const uint8_t* fsh = prog_hdr + 0x400 + i * 0x200;
+        // Match nx2-flow-sw1 nsp.c sparse check (fs_header[0x148..0x177] non-zero).
+        for (int k = 0x148; k < 0x178; ++k) {
+            if (fsh[k] != 0) {
+                out_has_sparse = true;
+                break;
+            }
+        }
+        if (fsh[2] == 1 && exefs_sec < 0) {
+            const uint64_t sec_base = uint64_t(mstart) * 0x200;
+            exefs_sec = i;
+            exefs_off = sec_base + rd64(fsh + 0x40);
+            exefs_size = rd64(fsh + 0x48);
+            exefs_enc = (fsh[4] != 1);
+        }
+    }
+    if (exefs_sec < 0 || exefs_size < 0x10) {
+        error = tr("Seção ExeFS não encontrada no NCA do jogo",
+                   "ExeFS section not found in game NCA",
+                   "Sección ExeFS no encontrada en el NCA del juego");
+        return false;
+    }
+
+    auto extract_npdm_from_pfs0 = [&](const std::function<bool(uint64_t, uint8_t*, size_t)>& rd) -> bool {
+        uint8_t ph[0x10]{};
+        if (!rd(0, ph, sizeof(ph)) || std::memcmp(ph, "PFS0", 4) != 0) {
+            error = "Invalid ExeFS PFS0 header";
+            return false;
+        }
+        const uint32_t count = rd32(ph + 4);
+        const uint32_t str_size = rd32(ph + 8);
+        if (count == 0 || count > 256 || str_size > (1u << 20)) {
+            error = "Invalid ExeFS PFS0 table";
+            return false;
+        }
+        const uint64_t table_sz = uint64_t(count) * 0x18;
+        const uint64_t data_base = 0x10 + table_sz + str_size;
+        if (data_base > exefs_size) {
+            error = "Truncated ExeFS PFS0";
+            return false;
+        }
+        std::vector<uint8_t> table(static_cast<size_t>(table_sz + str_size));
+        if (!rd(0x10, table.data(), table.size())) {
+            error = "Failed reading ExeFS PFS0 table";
+            return false;
+        }
+        const uint8_t* strings = table.data() + table_sz;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint8_t* e = table.data() + size_t(i) * 0x18;
+            const uint64_t foff = rd64(e);
+            const uint64_t fsz = rd64(e + 8);
+            const uint32_t noff = rd32(e + 16);
+            if (noff >= str_size) continue;
+            size_t len = 0;
+            while (noff + len < str_size && strings[noff + len] != 0) ++len;
+            const std::string name(reinterpret_cast<const char*>(strings + noff), len);
+            if (lower_ascii(name) == "main.npdm" && fsz >= 0x80 && fsz <= (1u << 20) && data_base + foff + fsz <= exefs_size) {
+                out_npdm.resize(static_cast<size_t>(fsz));
+                if (!rd(data_base + foff, out_npdm.data(), out_npdm.size())) {
+                    out_npdm.clear();
+                    error = "Failed reading main.npdm";
+                    return false;
+                }
+                return true;
+            }
+        }
+        error = "main.npdm not found in ExeFS";
+        return false;
+    };
+
+    if (prog_is_ncz) {
+        if (exefs_size > (256u << 20)) {
+            error = "ExeFS too large for NCZ inspection";
+            return false;
+        }
+        CachedReader reader(input);
+        std::vector<uint8_t> exefs_buf;
+        uint64_t done = 0, last_rep = 0;
+        if (!decompress_ncz_ranges(reader, prog_entry, exefs_off, exefs_size, &exefs_buf, nullptr,
+                                   0, 0, nullptr, done, exefs_size, last_rep, nullptr, "", error)) {
+            return false;
+        }
+        return extract_npdm_from_pfs0([&](uint64_t pos, uint8_t* dst, size_t n) -> bool {
+            if (pos > exefs_buf.size() || n > exefs_buf.size() - pos) return false;
+            std::memcpy(dst, exefs_buf.data() + pos, n);
+            return true;
+        });
+    }
+
+    uint8_t body_key[16]{};
+    if (exefs_enc && !derive_nca_body_key(prog_hdr, keys, tickets, body_key)) {
+        error = tr("Chave do NCA ausente em prod.keys (titlekek/key_area_key_application)",
+                   "NCA key missing from prod.keys (titlekek/key_area_key_application)",
+                   "Falta la clave del NCA en prod.keys (titlekek/key_area_key_application)");
+        return false;
+    }
+    const uint8_t* upper_ctr = prog_hdr + 0x400 + exefs_sec * 0x200 + 0x140;
+    return extract_npdm_from_pfs0([&](uint64_t pos, uint8_t* dst, size_t n) -> bool {
+        if (pos > exefs_size || n > exefs_size - pos) return false;
+        if (exefs_enc) {
+            read_ctr_range(input, prog_entry.offset, exefs_off + pos, body_key, upper_ctr, dst, n);
+        } else {
+            input.read(prog_entry.offset + exefs_off + pos, dst, n);
+        }
+        return true;
+    });
+}
+
+bool decompress_nsz_to_nsp(const Input& input, const std::filesystem::path& out_path, uint64_t part_size,
+                           uint64_t& out_bytes, const Sw1Progress& progress, std::string& error) {
+    out_bytes = 0;
+    std::vector<Entry> entries;
+    if (!read_pfs0(input, 0, input.size(), entries)) {
+        error = tr("Apenas arquivos .nsz (PFS0) podem ser descomprimidos para .nsp",
+                   "Only PFS0 .nsz containers can be decompressed to .nsp",
+                   "Solo los contenedores .nsz (PFS0) pueden descomprimirse a .nsp");
+        return false;
+    }
+
+    struct NczSec {
+        uint64_t offset{};
+        uint64_t size{};
+        uint64_t crypto_type{};
+        uint8_t rk[176]{};
+        uint8_t counter[16]{};
+    };
+    struct OutItem {
+        Entry src;
+        std::string out_name;
+        uint64_t out_size{};
+        bool is_ncz{};
+        std::vector<NczSec> sections;
+        bool has_nczblock{};
+        uint64_t ncz_block_size{};
+        uint64_t ncz_decomp_size{};
+        std::vector<uint32_t> ncz_block_sizes;
+        uint64_t zpos{};
+    };
+
+    CachedReader reader(input);
+    std::vector<OutItem> items;
+    items.reserve(entries.size());
+    uint64_t total_payload = 0;
+
+    for (const auto& e : entries) {
+        OutItem it;
+        it.src = e;
+        const std::string low = lower_ascii(e.name);
+        const bool is_ncz = low.size() > 4 && low.substr(low.size() - 4) == ".ncz";
+        if (!is_ncz) {
+            it.out_name = e.name;
+            it.out_size = e.size;
+            it.is_ncz = false;
+            total_payload += it.out_size;
+            items.push_back(std::move(it));
+            continue;
+        }
+
+        if (e.size < 0x4010) {
+            error = tr("Arquivo NCZ truncado", "Truncated NCZ file", "Archivo NCZ truncado");
+            return false;
+        }
+        uint8_t sect_hdr[0x10]{};
+        reader.read(e.offset + 0x4000, sect_hdr, sizeof(sect_hdr));
+        if (std::memcmp(sect_hdr, "NCZSECTN", 8) != 0) {
+            error = tr("Cabeçalho NCZSECTN inválido", "Invalid NCZSECTN header", "Cabecera NCZSECTN no válida");
+            return false;
+        }
+        const uint64_t sect_count = rd64(sect_hdr + 8);
+        if (sect_count == 0 || sect_count > 1024 || 0x4010 + sect_count * 0x40 > e.size) {
+            error = tr("Contagem de seções NCZ inválida", "Invalid NCZ section count", "Número de secciones NCZ no válido");
+            return false;
+        }
+
+        std::vector<uint8_t> raw_secs(static_cast<size_t>(sect_count) * 0x40);
+        reader.read(e.offset + 0x4010, raw_secs.data(), raw_secs.size());
+        it.sections.resize(static_cast<size_t>(sect_count));
+        uint64_t max_end = 0x4000;
+        for (size_t i = 0; i < sect_count; ++i) {
+            const uint8_t* sp = raw_secs.data() + i * 0x40;
+            NczSec& s = it.sections[i];
+            s.offset = rd64(sp + 0x00);
+            s.size = rd64(sp + 0x08);
+            s.crypto_type = rd64(sp + 0x10);
+            if (s.offset < 0x4000 || s.size > (UINT64_MAX - s.offset)) {
+                error = "Invalid NCZ section bounds";
+                return false;
+            }
+            if (s.crypto_type == 3 || s.crypto_type == 4) {
+                key_expand(sp + 0x20, s.rk);
+                std::memcpy(s.counter, sp + 0x30, 16);
+            } else if (s.crypto_type != 1) {
+                error = "Unsupported NCZ crypto type (" + std::to_string(s.crypto_type) + ")";
+                return false;
+            }
+            if (s.offset + s.size > max_end) max_end = s.offset + s.size;
+        }
+        std::sort(it.sections.begin(), it.sections.end(),
+                  [](const NczSec& a, const NczSec& b) { return a.offset < b.offset; });
+
+        uint64_t zpos = 0x4010 + sect_count * 0x40;
+        if (zpos + 0x18 <= e.size) {
+            uint8_t bhdr[0x18]{};
+            reader.read(e.offset + zpos, bhdr, sizeof(bhdr));
+            if (std::memcmp(bhdr, "NCZBLOCK", 8) == 0) {
+                const uint8_t bexp = bhdr[0x0B];
+                const uint32_t nblocks = rd32(bhdr + 0x0C);
+                const uint64_t dsz = rd64(bhdr + 0x10);
+                if (bexp < 14 || bexp > 26 || nblocks == 0 || zpos + 0x18 + uint64_t(nblocks) * 4 > e.size) {
+                    error = tr("Cabeçalho NCZBLOCK inválido", "Invalid NCZBLOCK header", "Cabecera NCZBLOCK no válida");
+                    return false;
+                }
+                it.has_nczblock = true;
+                it.ncz_block_size = 1ull << bexp;
+                it.ncz_decomp_size = dsz;
+                it.ncz_block_sizes.resize(nblocks);
+                std::vector<uint8_t> raw_bs(size_t(nblocks) * 4);
+                reader.read(e.offset + zpos + 0x18, raw_bs.data(), raw_bs.size());
+                for (uint32_t b = 0; b < nblocks; ++b) it.ncz_block_sizes[b] = rd32(raw_bs.data() + size_t(b) * 4);
+                zpos += 0x18 + uint64_t(nblocks) * 4;
+                if (0x4000 + dsz > max_end) max_end = 0x4000 + dsz;
+            }
+        }
+        if (zpos >= e.size) {
+            error = tr("Fluxo Zstd ausente no NCZ", "Missing Zstd stream in NCZ", "Flujo Zstd ausente en el NCZ");
+            return false;
+        }
+        it.zpos = zpos;
+        it.is_ncz = true;
+        it.out_name = e.name.substr(0, e.name.size() - 4) + ".nca";
+        it.out_size = max_end;
+        total_payload += it.out_size;
+        items.push_back(std::move(it));
+    }
+
+    // Build output PFS0 header
+    std::string str_table;
+    std::vector<uint32_t> name_offs;
+    name_offs.reserve(items.size());
+    for (const auto& it : items) {
+        name_offs.push_back(static_cast<uint32_t>(str_table.size()));
+        str_table += it.out_name;
+        str_table.push_back('\0');
+    }
+    while ((0x10 + items.size() * 0x18 + str_table.size()) & 0x1F) str_table.push_back('\0');
+
+    const uint64_t hdr_size = 0x10 + uint64_t(items.size()) * 0x18 + str_table.size();
+    const uint64_t total_out_size = hdr_size + total_payload;
+    std::vector<uint8_t> pfs_hdr(static_cast<size_t>(hdr_size), 0);
+    auto wr32 = [&](size_t off, uint32_t v) {
+        pfs_hdr[off + 0] = uint8_t(v & 0xFF);
+        pfs_hdr[off + 1] = uint8_t((v >> 8) & 0xFF);
+        pfs_hdr[off + 2] = uint8_t((v >> 16) & 0xFF);
+        pfs_hdr[off + 3] = uint8_t((v >> 24) & 0xFF);
+    };
+    auto wr64 = [&](size_t off, uint64_t v) {
+        wr32(off, uint32_t(v & 0xFFFFFFFFu));
+        wr32(off + 4, uint32_t(v >> 32));
+    };
+    std::memcpy(pfs_hdr.data(), "PFS0", 4);
+    wr32(4, static_cast<uint32_t>(items.size()));
+    wr32(8, static_cast<uint32_t>(str_table.size()));
+    wr32(12, 0);
+    uint64_t rel_off = 0;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const size_t eoff = 0x10 + i * 0x18;
+        wr64(eoff + 0, rel_off);
+        wr64(eoff + 8, items[i].out_size);
+        wr32(eoff + 16, name_offs[i]);
+        wr32(eoff + 20, 0);
+        rel_off += items[i].out_size;
+    }
+    std::memcpy(pfs_hdr.data() + 0x10 + items.size() * 0x18, str_table.data(), str_table.size());
+
+    const uint64_t eff_part = (part_size > 0 && total_out_size >= part_size) ? part_size : 0;
+    std::error_code ec;
+    if (out_path.has_parent_path()) std::filesystem::create_directories(out_path.parent_path(), ec);
+    PartedFile out;
+    if (!out.open(out_path, eff_part)) {
+        error = "Failed to open output NSP: " + out_path.u8string();
+        return false;
+    }
+
+    auto cleanup = [&]() {
+        out.close();
+        std::error_code rec;
+        std::filesystem::remove_all(out_path, rec);
+    };
+
+    if (!out.write(pfs_hdr.data(), pfs_hdr.size())) {
+        cleanup();
+        error = "Failed writing output NSP header";
+        return false;
+    }
+
+    uint64_t done_bytes = hdr_size;
+    uint64_t last_rep = 0;
+    const std::string label = tr("Descomprimindo NSZ → NSP", "Decompressing NSZ → NSP", "Descomprimiendo NSZ → NSP");
+    auto report = [&](bool force_rep) {
+        if (!progress || total_out_size == 0) return;
+        if (force_rep || done_bytes - last_rep >= (4u << 20) || done_bytes >= total_out_size) {
+            last_rep = done_bytes;
+            progress(label, std::min(1.0, double(done_bytes) / double(total_out_size)));
+        }
+    };
+    report(true);
+
+    // Arbitrary-offset AES-128-CTR re-encryption for an NCZ section.
+    auto encrypt_section_range = [](const NczSec& sec, uint64_t nca_off, uint8_t* buf, size_t len) {
+        size_t pos = 0;
+        while (pos < len) {
+            const uint64_t cur = nca_off + pos;
+            const uint64_t aligned = cur & ~15ull;
+            const size_t skip = static_cast<size_t>(cur - aligned);
+            uint8_t ctr[16];
+            std::memcpy(ctr, sec.counter, 8);
+            const uint64_t blk = aligned >> 4;
+            for (int i = 0; i < 8; ++i) ctr[8 + i] = uint8_t(blk >> (56 - i * 8));
+            if (skip != 0) {
+                uint8_t ks[16];
+                aes128_ecb_encrypt_rk(sec.rk, ctr, ks);
+                const size_t take = std::min<size_t>(16 - skip, len - pos);
+                for (size_t i = 0; i < take; ++i) buf[pos + i] ^= ks[skip + i];
+                pos += take;
+            } else {
+                // Fast block-aligned CTR loop
+                while (pos < len) {
+                    uint8_t ks[16];
+                    aes128_ecb_encrypt_rk(sec.rk, ctr, ks);
+                    const size_t take = std::min<size_t>(16, len - pos);
+                    for (size_t i = 0; i < take; ++i) buf[pos + i] ^= ks[i];
+                    pos += take;
+                    for (int i = 15; i >= 0; --i) {
+                        if (++ctr[i] != 0) break;
+                    }
+                }
+            }
+        }
+    };
+
+    std::vector<uint8_t> copy_buf(2u << 20);
+    for (const auto& it : items) {
+        if (!it.is_ncz) {
+            uint64_t rem = it.src.size;
+            uint64_t pos = it.src.offset;
+            while (rem > 0) {
+                const size_t take = static_cast<size_t>(std::min<uint64_t>(rem, copy_buf.size()));
+                reader.read(pos, copy_buf.data(), take);
+                if (!out.write(copy_buf.data(), take)) {
+                    cleanup();
+                    error = "Failed writing NSP entry: " + it.out_name;
+                    return false;
+                }
+                pos += take;
+                rem -= take;
+                done_bytes += take;
+                report(false);
+            }
+            continue;
+        }
+
+        // 1) Copy verbatim 0x4000-byte encrypted NCA header
+        std::vector<uint8_t> nca_hdr(0x4000);
+        reader.read(it.src.offset, nca_hdr.data(), nca_hdr.size());
+        if (!out.write(nca_hdr.data(), nca_hdr.size())) {
+            cleanup();
+            error = "Failed writing NCA header: " + it.out_name;
+            return false;
+        }
+        done_bytes += 0x4000;
+
+        // 2) Stream Zstd payload, re-encrypting encrypted sections in place
+        uint64_t virt = 0x4000;
+        size_t sec_hint = 0;
+        bool ok = true;
+        auto emit_chunk = [&](uint8_t* ptr, size_t len) {
+            if (len == 0 || !ok) return;
+            if (virt + len > it.out_size) {
+                error = "NCZ decompressed stream exceeded declared NCA size";
+                ok = false;
+                return;
+            }
+            size_t off = 0;
+            while (off < len) {
+                const uint64_t cur = virt + off;
+                while (sec_hint < it.sections.size() &&
+                       it.sections[sec_hint].offset + it.sections[sec_hint].size <= cur) {
+                    ++sec_hint;
+                }
+                if (sec_hint >= it.sections.size()) break;
+                const NczSec& s = it.sections[sec_hint];
+                if (cur < s.offset) {
+                    const size_t skip_gap = static_cast<size_t>(std::min<uint64_t>(s.offset - cur, len - off));
+                    off += skip_gap;
+                    continue;
+                }
+                const size_t take = static_cast<size_t>(
+                    std::min<uint64_t>(s.offset + s.size - cur, len - off));
+                if (s.crypto_type == 3 || s.crypto_type == 4) {
+                    encrypt_section_range(s, cur, ptr + off, take);
+                }
+                off += take;
+            }
+            if (!out.write(ptr, len)) {
+                error = "Failed writing decompressed NCA payload: " + it.out_name;
+                ok = false;
+                return;
+            }
+            virt += len;
+            done_bytes += len;
+            report(false);
+        };
+
+        if (it.has_nczblock) {
+            uint64_t zpos = it.zpos;
+            std::vector<uint8_t> bin, bout(static_cast<size_t>(it.ncz_block_size));
+            for (size_t b = 0; b < it.ncz_block_sizes.size() && ok; ++b) {
+                const uint64_t rem = it.ncz_decomp_size > uint64_t(b) * it.ncz_block_size
+                                         ? it.ncz_decomp_size - uint64_t(b) * it.ncz_block_size
+                                         : 0;
+                const size_t expected_out = static_cast<size_t>(std::min<uint64_t>(it.ncz_block_size, rem));
+                const size_t in_sz = it.ncz_block_sizes[b];
+                if (expected_out == 0 || in_sz == 0 || zpos + in_sz > it.src.size) {
+                    error = tr("Bloco NCZBLOCK truncado", "Truncated NCZBLOCK block", "Bloque NCZBLOCK truncado");
+                    ok = false;
+                    break;
+                }
+                if (bin.size() < in_sz) bin.resize(in_sz);
+                reader.read(it.src.offset + zpos, bin.data(), in_sz);
+                zpos += in_sz;
+                const bool is_zstd = (in_sz >= 4 && rd32(bin.data()) == 0xFD2FB528u);
+                if (in_sz == expected_out && !is_zstd) {
+                    emit_chunk(bin.data(), expected_out);
+                } else {
+                    const size_t rc = ZSTD_decompress(bout.data(), expected_out, bin.data(), in_sz);
+                    if (ZSTD_isError(rc) || rc != expected_out) {
+                        error = "Zstd error in NCZ block #" + std::to_string(b);
+                        ok = false;
+                        break;
+                    }
+                    emit_chunk(bout.data(), expected_out);
+                }
+            }
+        } else {
+            uint64_t zpos = it.zpos;
+            ZSTD_DStream* zds = ZSTD_createDStream();
+            ZSTD_initDStream(zds);
+            std::vector<uint8_t> zin_buf(1u << 20), zout_buf(2u << 20);
+            while (zpos < it.src.size && ok) {
+                const size_t take = static_cast<size_t>(std::min<uint64_t>(zin_buf.size(), it.src.size - zpos));
+                reader.read(it.src.offset + zpos, zin_buf.data(), take);
+                zpos += take;
+                ZSTD_inBuffer zin{zin_buf.data(), take, 0};
+                while (zin.pos < zin.size && ok) {
+                    ZSTD_outBuffer zout{zout_buf.data(), zout_buf.size(), 0};
+                    const size_t rc = ZSTD_decompressStream(zds, &zout, &zin);
+                    if (ZSTD_isError(rc)) {
+                        error = "Zstd stream error in NCZ";
+                        ok = false;
+                        break;
+                    }
+                    if (zout.pos > 0) emit_chunk(zout_buf.data(), zout.pos);
+                    if (rc == 0 && zin.pos < zin.size) ZSTD_initDStream(zds);
+                }
+            }
+            ZSTD_freeDStream(zds);
+        }
+
+        if (!ok) {
+            cleanup();
+            return false;
+        }
+        if (virt != it.out_size) {
+            cleanup();
+            error = "Truncated NCZ decompressed payload (" + std::to_string(virt) + " / " + std::to_string(it.out_size) + ")";
+            return false;
+        }
+    }
+
+    if (!out.close()) {
+        cleanup();
+        error = "Failed closing output NSP: " + out_path.u8string();
+        return false;
+    }
+    out_bytes = total_out_size;
+    report(true);
     return true;
 }
 #endif

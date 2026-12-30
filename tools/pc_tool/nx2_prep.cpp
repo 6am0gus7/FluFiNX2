@@ -1058,6 +1058,36 @@ InspectResult inspect_container(const fs::path& input_path, const std::string& k
         if (!meta.is_update && !meta.is_dlc) {
             std::string perr;
             nx2link::list_sw1_programs(in, keys, res.sw1_programs, perr);
+            std::vector<uint8_t> npdm_bytes;
+            bool has_sparse = false;
+            std::string nerr;
+            if (nx2link::read_sw1_program_npdm(in, keys, npdm_bytes, has_sparse, nerr)) {
+                res.npdm = parse_npdm_detail(npdm_bytes.data(), npdm_bytes.size());
+            }
+            if (res.sw1_programs.size() > 1) {
+                res.recommended_mode = "layeredfs";
+                res.reason = "sw1_multiprogram";
+            } else if (res.npdm.valid && !res.npdm.is_64bit) {
+                res.recommended_mode = "layeredfs";
+                res.reason = "npdm_32bit";
+            } else if (has_sparse) {
+                res.recommended_mode = "layeredfs";
+                res.reason = "sw1_sparse";
+            } else if (res.npdm.valid && res.npdm.is_64bit) {
+                res.recommended_mode = "direct";
+                res.reason = (res.format == "nsz") ? "sw1_direct_nsz" : "sw1_direct";
+            }
+            if (res.npdm.valid) {
+                nx2link::Sw1ExtractInfo ex;
+                ex.title_id = res.base_title_id;
+                ex.kind = res.npdm.is_64bit ? 1 : 4;
+                ex.aspace = res.npdm.aspace;
+                ex.sys_res_mb = res.npdm.sys_res_mb;
+                ex.special_svcs = res.npdm.special_svcs;
+                ex.save_size = meta.save_size;
+                ex.journal_size = meta.journal_size;
+                res.donor_reqs_en = nx2link::format_sw1_donor_reqs(ex, true);
+            }
         }
         return res;
     }
@@ -1960,7 +1990,12 @@ int cmd_install(int argc, char** argv) {
 
     std::string chosen_mode = mode == "auto" ? info.recommended_mode : mode;
     if (info.format != "nup" && chosen_mode == "direct") {
-        throw std::runtime_error("Only NUP containers support Direct Load; NSP/NSZ/XCI require LayeredFS");
+        if (info.npdm.valid && !info.npdm.is_64bit) {
+            throw std::runtime_error("32-bit Switch 1 games are not supported by Switch 1 Direct; use LayeredFS");
+        }
+        if (!program_arg.empty()) {
+            throw std::runtime_error("Multi-program sub-program selection requires LayeredFS");
+        }
     }
 
     const fs::path nlauncher_root = sd_root / "switch" / "flufinx2";
@@ -1970,7 +2005,8 @@ int cmd_install(int argc, char** argv) {
 
     // Save icon into FluFiNX2's cache/<tid>.jpg right away for Direct Load (LayeredFS handles per-program icons below)
     if (chosen_mode == "direct") {
-        const std::string tid_hex = hex16(info.title_id);
+        const uint64_t direct_tid = (info.format != "nup" && info.base_title_id) ? info.base_title_id : info.title_id;
+        const std::string tid_hex = hex16(direct_tid);
         const auto& icon_src = !custom_icon_bytes.empty() ? custom_icon_bytes : info.icon;
         if (!icon_src.empty() && !tid_hex.empty()) {
             std::ofstream ic(cache_dir / (tid_hex + ".jpg"), std::ios::binary | std::ios::trunc);
@@ -1978,7 +2014,7 @@ int cmd_install(int argc, char** argv) {
         }
     }
 
-    if (chosen_mode == "direct") {
+    if (chosen_mode == "direct" && info.format == "nup") {
         std::string games_rel = games_dir_arg;
         if (games_rel.empty()) {
             const auto mcfg = read_cfg(nlauncher_root / "menu.cfg");
@@ -2014,6 +2050,222 @@ int cmd_install(int argc, char** argv) {
                   << ",\"repacked_files\":" << stats.repacked_files
                   << ",\"split_fat32\":" << (stats.split_fat32 ? "true" : "false")
                   << ",\"dlcs_installed\":0}\n";
+        return 0;
+    }
+
+    if (chosen_mode == "direct" && info.format != "nup") {
+        std::string games_rel = games_dir_arg;
+        if (games_rel.empty()) {
+            const auto mcfg = read_cfg(nlauncher_root / "menu.cfg");
+            if (auto it = mcfg.find("games"); it != mcfg.end() && !it->second.empty()) games_rel = it->second;
+            else games_rel = "/switch/flufinx2/input";
+        }
+        while (!games_rel.empty() && (games_rel.front() == '/' || games_rel.front() == '\\')) games_rel.erase(games_rel.begin());
+        const fs::path games_dir = sd_root / fs::u8path(games_rel);
+
+        const uint64_t direct_tid = info.base_title_id ? info.base_title_id : info.title_id;
+        const std::string direct_tid_hex = hex16(direct_tid);
+        const std::string effective_title = !title_override_arg.empty() ? title_override_arg : info.title;
+
+        // Build a clean FAT32/exFAT-safe per-game subfolder so base, update and DLCs stay isolated together.
+        auto sanitize_dir_name = [&](const std::string& raw) -> std::string {
+            std::string out;
+            out.reserve(raw.size());
+            bool prev_space = false;
+            for (unsigned char c : raw) {
+                if (c < 0x20 || c == '<' || c == '>' || c == ':' || c == '"' ||
+                    c == '/' || c == '\\' || c == '|' || c == '?' || c == '*') {
+                    if (!prev_space && !out.empty()) { out.push_back(' '); prev_space = true; }
+                    continue;
+                }
+                if (c == ' ') {
+                    if (!prev_space && !out.empty()) { out.push_back(' '); prev_space = true; }
+                    continue;
+                }
+                out.push_back(char(c));
+                prev_space = false;
+            }
+            while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
+            while (!out.empty() && (out.front() == ' ' || out.front() == '.')) out.erase(out.begin());
+            // Truncate safely on UTF-8 boundary to <= 80 bytes
+            if (out.size() > 80) {
+                size_t cut = 80;
+                while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0) == 0x80) --cut;
+                out.resize(cut);
+                while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
+            }
+            return out.empty() ? direct_tid_hex : out;
+        };
+
+        const fs::path game_folder = games_dir / fs::u8path(sanitize_dir_name(effective_title));
+        fs::create_directories(game_folder, ec);
+
+        auto normalize_pkg_name = [&](const fs::path& src, bool force_nsp_ext) -> std::string {
+            std::string name = src.filename().u8string();
+            if (fs::is_regular_file(src, ec)) {
+                const std::string ext = src.extension().u8string();
+                if (ext.size() >= 3 && std::all_of(ext.begin() + 1, ext.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+                    name = src.stem().u8string();
+                }
+            }
+            if (force_nsp_ext) {
+                const std::string low = nx2prep::lower_str(name);
+                if (low.size() >= 4 && low.substr(low.size() - 4) == ".nsz") {
+                    name = name.substr(0, name.size() - 4) + ".nsp";
+                } else if (low.size() < 4 || low.substr(low.size() - 4) != ".nsp") {
+                    name += ".nsp";
+                }
+            }
+            return name;
+        };
+
+        auto is_nsz_container = [](const nx2link::Input& pkg_in, const fs::path& src_path) -> bool {
+            if (nx2link::detect_container_kind(src_path.filename().u8string()) == nx2link::ContainerKind::Nsz) return true;
+            // Also peek PFS0 entries for any .ncz entry in case file was renamed to .nsp
+            if (pkg_in.size() < 0x20) return false;
+            auto ph = pkg_in.read(0, 0x10);
+            if (std::memcmp(ph.data(), "PFS0", 4) != 0) return false;
+            const uint32_t cnt = uint32_t(ph[4]) | uint32_t(ph[5]) << 8 | uint32_t(ph[6]) << 16 | uint32_t(ph[7]) << 24;
+            const uint32_t ssz = uint32_t(ph[8]) | uint32_t(ph[9]) << 8 | uint32_t(ph[10]) << 16 | uint32_t(ph[11]) << 24;
+            if (cnt == 0 || cnt > 4096 || ssz > (4u << 20)) return false;
+            const uint64_t need = 0x10 + uint64_t(cnt) * 0x18 + ssz;
+            if (need > pkg_in.size()) return false;
+            auto tbl = pkg_in.read(0x10 + uint64_t(cnt) * 0x18, ssz);
+            std::string cur;
+            for (uint8_t b : tbl) {
+                if (b == 0) {
+                    const std::string low = nx2prep::lower_str(cur);
+                    if (low.size() > 4 && low.substr(low.size() - 4) == ".ncz") return true;
+                    cur.clear();
+                } else {
+                    cur.push_back(char(b));
+                }
+            }
+            return false;
+        };
+
+        struct PkgTask {
+            fs::path src;
+            std::string role; // "base" | "update" | "dlc"
+            std::string suffix;
+            bool is_nsz{};
+            uint64_t est_bytes{};
+        };
+        std::vector<PkgTask> tasks;
+        auto add_task = [&](const fs::path& src, const std::string& role, const std::string& suffix) {
+            nx2link::Input pin(src);
+            const bool nsz = is_nsz_container(pin, src);
+            tasks.push_back({src, role, suffix, nsz, pin.size()});
+        };
+        add_task(input_path, "base", "");
+        if (!update_arg.empty()) add_task(fs::u8path(update_arg), "update", "_update");
+        for (size_t i = 0; i < dlc_args.size(); ++i) {
+            add_task(fs::u8path(dlc_args[i]), "dlc", "_dlc" + std::to_string(i + 1));
+        }
+
+        uint64_t grand_total_est = 0;
+        for (const auto& t : tasks) grand_total_est += std::max<uint64_t>(t.est_bytes, 1);
+
+        uint64_t total_written = 0;
+        uint64_t est_done_before = 0;
+        bool any_split = false;
+        uint32_t decompressed_nsz = 0;
+        uint32_t dlcs_installed = 0;
+        fs::path primary_out_path;
+        std::vector<std::string> used_names;
+        const auto t0 = std::chrono::steady_clock::now();
+
+        for (const auto& task : tasks) {
+            check_cancel();
+            std::string out_name = normalize_pkg_name(task.src, task.is_nsz);
+            if (std::find(used_names.begin(), used_names.end(), nx2prep::lower_str(out_name)) != used_names.end()) {
+                const size_t dot = out_name.rfind('.');
+                if (dot != std::string::npos) out_name = out_name.substr(0, dot) + task.suffix + out_name.substr(dot);
+                else out_name += task.suffix;
+            }
+            used_names.push_back(nx2prep::lower_str(out_name));
+            const fs::path dst_pkg = game_folder / fs::u8path(out_name);
+            if (task.role == "base") primary_out_path = dst_pkg;
+
+            nx2link::Input pin(task.src);
+            if (task.is_nsz) {
+                uint64_t nsp_bytes = 0;
+                std::string derr;
+                const std::string stage = task.role == "update" ? "Decompressing update NSZ → NSP"
+                                        : (task.role == "dlc" ? "Decompressing DLC NSZ → NSP" : "Decompressing NSZ → NSP");
+                const bool ok = nx2link::decompress_nsz_to_nsp(
+                    pin, dst_pkg, part_size, nsp_bytes,
+                    [&](const std::string&, double frac) {
+                        check_cancel();
+                        const uint64_t cur_done = est_done_before + uint64_t(std::clamp(frac, 0.0, 1.0) * double(task.est_bytes));
+                        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                        const double mbps = secs > 0.05 ? (double(total_written + uint64_t(frac * double(task.est_bytes))) / double(1u << 20)) / secs : 0.0;
+                        emit_progress(stage, cur_done, grand_total_est, mbps);
+                    },
+                    derr);
+                if (!ok) throw std::runtime_error("NSZ decompression failed (" + task.src.filename().u8string() + "): " + derr);
+                total_written += nsp_bytes;
+                if (part_size > 0 && nsp_bytes >= part_size) any_split = true;
+                ++decompressed_nsz;
+            } else {
+                const uint64_t pkg_size = pin.size();
+                const uint64_t eff_part = (part_size > 0 && pkg_size >= part_size) ? part_size : 0;
+                nx2link::PartedFile pf;
+                if (!pf.open(dst_pkg, eff_part)) {
+                    throw std::runtime_error("Failed to open output container: " + dst_pkg.u8string());
+                }
+                const std::string stage = task.role == "update" ? "Copying Switch 1 update"
+                                        : (task.role == "dlc" ? "Copying Switch 1 DLC" : "Copying Switch 1 Direct container");
+                std::vector<uint8_t> buf(4u << 20);
+                uint64_t pos = 0;
+                uint64_t last_emit = 0;
+                try {
+                    while (pos < pkg_size) {
+                        check_cancel();
+                        const size_t take = static_cast<size_t>(std::min<uint64_t>(buf.size(), pkg_size - pos));
+                        pin.read(pos, buf.data(), take);
+                        if (!pf.write(buf.data(), take)) {
+                            throw std::runtime_error("Write failed for " + dst_pkg.u8string());
+                        }
+                        pos += take;
+                        if (pos - last_emit >= (8u << 20) || pos == pkg_size) {
+                            last_emit = pos;
+                            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                            const double mbps = secs > 0.05 ? (double(total_written + pos) / double(1u << 20)) / secs : 0.0;
+                            emit_progress(stage, est_done_before + pos, grand_total_est, mbps);
+                        }
+                    }
+                    if (!pf.close()) throw std::runtime_error("Failed closing " + dst_pkg.u8string());
+                } catch (...) {
+                    pf.close();
+                    fs::remove_all(dst_pkg, ec);
+                    throw;
+                }
+                total_written += pkg_size;
+                if (eff_part > 0) any_split = true;
+            }
+            est_done_before += std::max<uint64_t>(task.est_bytes, 1);
+            if (task.role == "dlc") ++dlcs_installed;
+        }
+
+        // Enable Switch 1 Direct automatically in SD:/switch/flufinx2/<tid>/game.cfg (preserving existing keys)
+        const fs::path title_dir = nlauncher_root / direct_tid_hex;
+        fs::create_directories(title_dir, ec);
+        auto gcfg = read_cfg(title_dir / "game.cfg");
+        gcfg["sw1_mode"] = "direct";
+        write_cfg(title_dir / "game.cfg", gcfg);
+
+        emit_progress("Switch 1 Direct ready", grand_total_est, grand_total_est, 0.0);
+        std::cout << "{\"type\":\"done\",\"mode\":\"direct\",\"sw1_direct\":true"
+                  << ",\"title_id\":\"" << direct_tid_hex << "\""
+                  << ",\"title\":\"" << json_escape(effective_title) << "\""
+                  << ",\"output_path\":\"" << json_escape(primary_out_path.u8string()) << "\""
+                  << ",\"folder_path\":\"" << json_escape(game_folder.u8string()) << "\""
+                  << ",\"output_bytes\":" << total_written
+                  << ",\"repacked_files\":0"
+                  << ",\"split_fat32\":" << (any_split ? "true" : "false")
+                  << ",\"dlcs_installed\":" << dlcs_installed
+                  << ",\"decompressed_nsz\":" << decompressed_nsz << "}\n";
         return 0;
     }
 

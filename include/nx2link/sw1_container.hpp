@@ -168,6 +168,10 @@ void set_host_target_program_nca(const std::string& nca_name, uint64_t override_
                                  const std::string& override_version, const std::vector<uint8_t>& override_icon);
 void clear_host_target_program_nca();
 bool list_sw1_programs(const Input& input, const KeySet& keys, std::vector<Sw1ProgramEntry>& out, std::string& error);
+bool read_sw1_program_npdm(const Input& input, const KeySet& keys, std::vector<uint8_t>& out_npdm,
+                           bool& out_has_sparse, std::string& error);
+bool decompress_nsz_to_nsp(const Input& input, const std::filesystem::path& out_path, uint64_t part_size,
+                           uint64_t& out_bytes, const Sw1Progress& progress, std::string& error);
 bool extract_sw1_shared_romfs_overlay(const Input& input, const KeySet& keys,
                                       const std::vector<Sw1ProgramEntry>& all_programs,
                                       const std::string& target_nca_name,
