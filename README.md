@@ -8,10 +8,11 @@
 
 ## Current status
 
-- **100% offline on console:** no in-app updater, no HTTP/TLS client, and no network calls from the launcher. Updates are installed manually or over **USB MTP (`ZL` / Auto-MTP)**.
+- **100% offline on console:** no in-app updater, no HTTP/TLS client, and no network calls from the launcher. Updates are installed manually or over **USB MTP (`−` / Dock / Auto-MTP)**.
+- **Switch 2 HOME UI, native 1080p/4K & touch:** 12-game MRU horizontal carousel + vertically scrollable **All software** 5-column grid, **All / Switch 2 / Switch 1** tabs (`L`/`R`), native display resolution (1080p handheld, up to 4K docked with multi-core Turing 16×8 GOB swizzle), smooth animations, and full handheld touch screen support.
 - **Switch 2 NUP features:** supports raw, Zstd, **LZ4B** (streaming 64 KiB block-compressed codec 2), and **ZBIC** NSOs (up to `1024 MiB` per module), multi-base / multi-program NUPs, `aoc:u` DLC isolation, unified **Multi-Mod Manager** (`mods/<ModName>/romfs/` + `exefs/*.ips`/`*.ips32`), per-game memory/GPU overrides (`<folder>/told`), and automatic built-in fixes.
 - **Switch 1 Direct (experimental) & LayeredFS:** Switch 1 `.nsp`, `.xci`, `.nsz` (using your `prod.keys`) and `01...` `.nup` dumps (no `prod.keys` needed) — single-file or split `00`/`01`/`02`… — can run either via **official kaiHEN `20261201.1+` LayeredFS** (default, with direct SD saves via embedded `standin.nso`, automatic donor startup-logo dismissal, pre-launch `lfs-save.bak` backup, and FAT32 split `romfs.bin` support) OR via **Switch 1 Direct** (`Y → Options → Mode`) for 64-bit `.nsp` / `.xci` (single-file or split `00`/`01`…) and extracted folders through a separate embedded runtime (`flufinx2-sw1.nro`, pinned from `nx2-flow v0.8.0`), with **global and per-game Docked / Handheld display mode** overrides (`L → Settings` / `Y → Options`).
-- **USB-only MTP & PC Prep Tool:** built-in USB-C MTP (`ZL` or automatic on USB data cable outside dock) and companion desktop preparation tool in `tools/pc_tool/`.
+- **USB-only MTP & PC Prep Tool:** built-in USB-C MTP (`−`, bottom dock, or automatic on USB data cable outside dock) and companion desktop preparation tool in `tools/pc_tool/`.
 - **Experimental status:** FluFiNX2 remains experimental. Compatibility and validation results apply to the individual titles, host titles and features tested.
 
 ## Confirmed compatibility
@@ -45,17 +46,17 @@ Data from previous `/switch/n-launcher/` or `/switch/nx2-link/` directories is m
 
 ## Controls
 
-The application interface supports **Português**, **English**, and **Español**, switchable anytime under **L — App settings** (`language=pt` / `language=en` / `language=es` in `menu.cfg`).
+The application interface supports **Português**, **English**, and **Español**, switchable anytime under **Dock → App settings** (`language=pt` / `language=en` / `language=es` in `menu.cfg`). Full **touch screen** navigation is supported in handheld mode (tap tabs, drag the HOME carousel horizontally or the All software grid vertically, tap once to focus / twice to launch games, single-tap bottom dock actions, and tap outside modals to close).
 
 | Button | Action |
 |---|---|
-| **− — Folder** | Choose the folder containing your games. The selection is saved; games do not need to be moved. |
-| **D-pad** | Navigate the library. |
-| **A — Play** | Verify and prepare the required data, then start the loader. |
-| **Y — Options** | Open per-game memory/GPU settings (Switch 2 NUP), toggle **Switch 1 Direct ↔ LayeredFS**, set per-game **Docked / Handheld / Console** display mode (Direct), manage **Mods** (`romfs/` + `exefs/*.ips`/`*.ips32`), choose the LayeredFS donor host & `Stand-in` mode, prepare without launching, inspect a file or view logs. |
-| **X — Refresh** | Refresh the library. |
-| **ZL — USB (MTP)** | Open the USB-only standard MTP mode to transfer files between your PC and SD card over USB-C (no network). Also opens automatically when connecting a PC data cable outside the dock (toggleable in **L — App settings**), and closes automatically on cable unplug or **B**. |
-| **L — App settings** | Switch UI language (Português / English / Español), library filter, game language, global Switch 1 Direct display mode (Console / Docked / Handheld), manual exploit donor toggle, and Auto-MTP. |
+| **L / R** | Switch platform tabs (**All**, **Switch 2**, **Switch 1**). |
+| **D-pad / Stick** | Navigate the 12-game MRU carousel, the vertically scrollable **All software** grid, or press **Down** from HOME to focus the bottom dock (**USB (MTP)**, **Folder**, **Refresh**, **Settings**, **Exit**). |
+| **A — Play / Open** | Verify and prepare the required data, then launch the selected game (or open **All software** from the 13th tile). |
+| **X / Y — Options** | Open the two-column game options sheet: view platform and launch mode (`DIRECT · READY` / `LAYEREDFS · READY`), toggle **Direct ↔ LayeredFS**, set per-game **Docked / Handheld / Console** display mode (SW1 Direct), manage **Mods** (`romfs/` + `exefs/*.ips`/`*.ips32`), configure per-game memory/GPU settings, choose LayeredFS donor & `Stand-in`, or open **Advanced / Diagnostics** (prepare, inspect, probe, logs, debug). |
+| **ZR — All software** | Jump directly to the 5-column vertically scrollable **All software** grid (when more than 5 titles are in the active tab). |
+| **− — USB (MTP)** | Open the USB-only standard MTP mode to transfer files between your PC and SD card over USB-C (no network). Also accessible from the bottom dock and opens automatically when connecting a PC data cable outside the dock (toggleable in **Settings**). |
+| **Dock → Settings** | Switch UI language (Português / English / Español), choose **Games folder**, set source filter, game language, global Switch 1 Direct display mode (Console / Docked / Handheld), manual exploit donor toggle, and Auto-MTP. |
 | **+ — Exit** | Exit to hbmenu. |
 
 The main NRO includes both loaders (Switch 2 NUP and Switch 1 Direct). No Python installation, compiler, DLLs, or network connection are needed on the console. FluFiNX2 uses the existing kaiHEN session; it does not install system titles or modify native console saves.

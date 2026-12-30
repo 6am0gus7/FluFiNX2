@@ -5,7 +5,8 @@
 #include "nx2link/version.hpp"
 #include "launch_trace.hpp"
 #include "nx2link/frame_acquire.hpp"
-extern "C" { struct CpuWindow; CpuWindow* cpuwinGet(NWindow*); Result cpuwinWaitImage(CpuWindow*,u32); }
+#include "nx2link/gob_swizzle.hpp"
+extern "C" { struct CpuWindow; CpuWindow* cpuwinGet(NWindow*); Result cpuwinWaitImage(CpuWindow*,u32); Result cpuwinPresentImage(CpuWindow*,u32); }
 #include "nx2link/input.hpp"
 #include "nx2link/program.hpp"
 #include "nx2link/loader_probe.hpp"
@@ -19,6 +20,7 @@ extern "C" { struct CpuWindow; CpuWindow* cpuwinGet(NWindow*); Result cpuwinWait
 #include "mtp/status.h"
 #include "mtp/transport.h"
 #include <atomic>
+#include <ctime>
 #include <sys/statvfs.h>
 #include <memory>
 #include <mutex>
@@ -429,6 +431,15 @@ void work(void* arg){
                 });
                 if(launching)nlauncher::launch_trace("cache.ready",std::to_string(cached));
                 if(job.cancel.load())throw std::runtime_error(job.tr("Preparação cancelada antes de iniciar o jogo. Cache verificado preservado.","Preparation canceled before launching the game. Verified cache preserved.","Preparación cancelada antes de iniciar el juego. Se conservó la caché verificada."));
+                if(!job.request.id.empty()&&job.request.id.size()>=2&&job.request.id[0]=='0'&&job.request.id[1]=='4'){
+                    const std::string cfg_path=std::string(Flow::kHome)+"/"+job.request.id+"/game.cfg";
+                    auto gcfg=Flow::ReadSettings(cfg_path);
+                    if(gcfg["sw2_mode"]!="direct"||gcfg.count("force_lfs")){
+                        gcfg["sw2_mode"]="direct";
+                        gcfg.erase("force_lfs");
+                        Flow::WriteSettings(cfg_path,gcfg);
+                    }
+                }
                 if(job.request.action==nlauncher::Action::Launch)install_runtime();
                 job.result=std::string(job.tr("Programa preparado: ","Program prepared: ","Programa preparado: "))+std::to_string(n)+job.tr(" módulos.\nCache: "," modules.\nCache: "," módulos.\nCaché: ")+std::to_string(cached)+job.tr(" arquivos grandes verificados."," large files verified."," archivos grandes verificados.");
             }else{auto info=nx2link::inspect(input);job.result=std::string(job.tr("Índice SHA-256 válido.\n","Valid SHA-256 index.\n","Índice SHA-256 válido.\n"))+std::to_string(input.parts().size())+job.tr(" partes · "," parts · "," partes · ")+std::to_string(info.packages.size())+job.tr(" pacotes · "," packages · "," paquetes · ")+std::to_string(info.files)+job.tr(" arquivos.\nO conteúdo de cada arquivo ainda não foi verificado."," files.\nIndividual file contents have not been verified yet."," archivos.\nEl contenido de cada archivo aún no se ha verificado.");}
@@ -439,10 +450,119 @@ void work(void* arg){
     if(job.request.action==nlauncher::Action::Launch||job.request.action==nlauncher::Action::LaunchSw1Direct)nlauncher::launch_trace("worker.finished",job.success?"success":"failed");
     job.done.store(true);
 }
-bool present(Framebuffer& fb,SwitchFrontend::Ui::Canvas& c){
+enum class PresentResult { Ok, TimedOut, Error };
+struct SwizzleWorker {
+    struct Lane {
+        Thread thread{};
+        Mutex lock{};
+        CondVar cv_work{};
+        CondVar cv_done{};
+        bool started{};
+        bool quit{};
+        bool pending{};
+        const u32* src{};
+        u8* dst{};
+        u32 w{},h{},by_begin{},by_end{};
+        std::size_t flush_off{},flush_len{};
+
+        static void entry(void* arg){
+            auto& self=*static_cast<Lane*>(arg);
+            mutexLock(&self.lock);
+            while(!self.quit){
+                while(!self.pending&&!self.quit)condvarWait(&self.cv_work,&self.lock);
+                if(self.quit)break;
+                const u32* s=self.src;u8* d=self.dst;
+                const u32 w=self.w,h=self.h,b0=self.by_begin,b1=self.by_end;
+                const std::size_t fo=self.flush_off,fl=self.flush_len;
+                mutexUnlock(&self.lock);
+                nx2link::swizzle_rgba8_to_turing_gob_band(s,d,w,h,b0,b1);
+                if(fl>0)armDCacheFlush(d+fo,fl);
+                mutexLock(&self.lock);
+                self.pending=false;
+                condvarWakeOne(&self.cv_done);
+            }
+            mutexUnlock(&self.lock);
+        }
+        void start_on(int core_id){
+            if(started)return;
+            mutexInit(&lock);condvarInit(&cv_work);condvarInit(&cv_done);
+            if(R_SUCCEEDED(threadCreate(&thread,entry,this,nullptr,0x10000,0x2b,core_id))){
+                if(R_SUCCEEDED(threadStart(&thread)))started=true;
+                else threadClose(&thread);
+            }
+        }
+        void stop(){
+            if(!started)return;
+            mutexLock(&lock);
+            quit=true;
+            condvarWakeOne(&cv_work);
+            mutexUnlock(&lock);
+            threadWaitForExit(&thread);
+            threadClose(&thread);
+            started=false;
+        }
+    };
+    Lane lanes[2]{};
+    bool tried_init{};
+
+    void ensure_started(){
+        if(tried_init)return;
+        tried_init=true;
+        const int cur=static_cast<int>(svcGetCurrentProcessorNumber());
+        lanes[0].start_on((cur+1)%3);
+        lanes[1].start_on((cur+2)%3);
+    }
+    void stop(){
+        lanes[0].stop();
+        lanes[1].stop();
+    }
+    void dispatch_and_join(const u32* s,u8* d,u32 width,u32 height,std::size_t fb_size){
+        const u32 blocks_x=width>>4;
+        const u32 blocks_y=((height>>3)+15u)>>4;
+        if(height>1080&&blocks_y>=3){
+            ensure_started();
+            Lane* active[2]{};
+            int n_help=0;
+            for(int i=0;i<2;++i)if(lanes[i].started)active[n_help++]=&lanes[i];
+            if(n_help>0){
+                const int parts=1+n_help;
+                u32 cuts[4]{};
+                cuts[0]=0;
+                for(int p=1;p<parts;++p)cuts[p]=(blocks_y*static_cast<u32>(p))/static_cast<u32>(parts);
+                cuts[parts]=blocks_y;
+                const std::size_t band_stride=static_cast<std::size_t>(blocks_x)*8192u;
+                for(int i=0;i<n_help;++i){
+                    const u32 b0=cuts[i+1],b1=cuts[i+2];
+                    const std::size_t off0=std::min(static_cast<std::size_t>(b0)*band_stride,fb_size);
+                    const std::size_t off1=(i+1==n_help)?fb_size:std::min(static_cast<std::size_t>(b1)*band_stride,fb_size);
+                    auto* ln=active[i];
+                    mutexLock(&ln->lock);
+                    ln->src=s;ln->dst=d;ln->w=width;ln->h=height;ln->by_begin=b0;ln->by_end=b1;
+                    ln->flush_off=off0;ln->flush_len=off1>off0?(off1-off0):0u;
+                    ln->pending=true;
+                    condvarWakeOne(&ln->cv_work);
+                    mutexUnlock(&ln->lock);
+                }
+                const std::size_t main_len=std::min(static_cast<std::size_t>(cuts[1])*band_stride,fb_size);
+                nx2link::swizzle_rgba8_to_turing_gob_band(s,d,width,height,0,cuts[1]);
+                if(main_len>0)armDCacheFlush(d,main_len);
+                for(int i=0;i<n_help;++i){
+                    auto* ln=active[i];
+                    mutexLock(&ln->lock);
+                    while(ln->pending)condvarWait(&ln->cv_done,&ln->lock);
+                    mutexUnlock(&ln->lock);
+                }
+                return;
+            }
+        }
+        nx2link::swizzle_rgba8_to_turing_gob_band(s,d,width,height,0,blocks_y);
+        armDCacheFlush(d,fb_size);
+    }
+};
+PresentResult present(Framebuffer& fb,SwitchFrontend::Ui::Canvas& c,SwizzleWorker& swizzler){
     u32 pitch=0;void* pixels=nullptr;
+    CpuWindow* window=cpuwinGet(fb.win);
     const Result rc=nx2link::acquire_cpu_frame(fb,pitch,pixels,[&](u32 slot)->Result {
-        auto* window=cpuwinGet(fb.win);
         return window?cpuwinWaitImage(window,slot):MAKERESULT(Module_Libnx,LibnxError_NotInitialized);
     });
     if(R_FAILED(rc)){
@@ -450,19 +570,65 @@ bool present(Framebuffer& fb,SwitchFrontend::Ui::Canvas& c){
         if(said++<8)nlauncher::launch_trace("display.acquire.failed",std::to_string(rc));
         // Keep the pending image untouched. The event/job loop gets control again,
         // so preparation, cancellation and handoff can progress despite a late frame.
-        return rc==KERNELRESULT(TimedOut);
+        return rc==KERNELRESULT(TimedOut)?PresentResult::TimedOut:PresentResult::Error;
+    }
+    const u32 w=static_cast<u32>(c.Width()),h=static_cast<u32>(c.Height());
+    const std::size_t need=nx2link::turing_gob_required_bytes(w,h);
+    const bool fast_gob=window&&fb.buf&&fb.win&&need>0&&fb.fb_size>=need&&
+                        w==fb.win->width&&h==fb.win->height;
+    if(fast_gob){
+        auto* slot_buf=static_cast<u8*>(fb.buf)+static_cast<std::size_t>(fb.win->cur_slot)*fb.fb_size;
+        swizzler.dispatch_and_join(c.Data(),slot_buf,w,h,fb.fb_size);
+        const Result prc=cpuwinPresentImage(window,static_cast<u32>(fb.win->cur_slot));
+        if(R_FAILED(prc)){
+            static unsigned psaid=0;
+            if(psaid++<8)nlauncher::launch_trace("display.present.failed",std::to_string(prc));
+            return PresentResult::Error;
+        }
+        return PresentResult::Ok;
     }
     auto* out=static_cast<u8*>(pixels);
-    for(int y=0;y<c.Height();++y)std::memcpy(out+y*pitch,c.Data()+y*c.Width(),c.Width()*4);
-    framebufferEnd(&fb);return true;
+    const std::size_t row_bytes=static_cast<std::size_t>(c.Width())*4;
+    if(pitch==row_bytes){
+        std::memcpy(out,c.Data(),row_bytes*static_cast<std::size_t>(c.Height()));
+    }else{
+        for(int y=0;y<c.Height();++y)
+            std::memcpy(out+static_cast<std::size_t>(y)*pitch,c.Data()+static_cast<std::size_t>(y)*c.Width(),row_bytes);
+    }
+    framebufferEnd(&fb);return PresentResult::Ok;
+}
+bool open_framebuffer(Framebuffer& fb,NWindow* win,u32 want_w,u32 want_h,u32& out_w,u32& out_h){
+    auto try_size=[&](u32 w,u32 h)->bool{
+        fb={};
+        if(R_FAILED(framebufferCreate(&fb,win,w,h,PIXEL_FORMAT_RGBA_8888,2)))return false;
+        if(R_FAILED(framebufferMakeLinear(&fb))){framebufferClose(&fb);return false;}
+        out_w=w;out_h=h;return true;
+    };
+    if(try_size(want_w,want_h))return true;
+    if((want_w>1920||want_h>1080)&&try_size(1920,1080))return true;
+    if((want_w!=1280||want_h!=720)&&try_size(1280,720))return true;
+    return false;
 }
 }
 int main(int argc,char** argv){
     using namespace nlauncher;
     padConfigureInput(1,HidNpadStyleSet_NpadStandard);PadState pad;padInitializeDefault(&pad);
+    hidSetTouchScreenOutputRanges(1280,720);
+    hidInitializeTouchScreen();
     const bool psm_ok=R_SUCCEEDED(psmInitialize());
-    Framebuffer fb{};if(R_FAILED(framebufferCreate(&fb,nwindowGetDefault(),1280,720,PIXEL_FORMAT_RGBA_8888,2))){if(psm_ok)psmExit();return 1;}framebufferMakeLinear(&fb);
-    Flow::SetCardRoot("sdmc:");auto canvas=std::make_unique<SwitchFrontend::Ui::Canvas>();Menu menu;std::unique_ptr<Job> job;std::unique_ptr<MtpSession> mtp;
+    NWindow* win=nwindowGetDefault();
+    nwindowSetModeDimensions(win,0,0,0,0);
+    auto desired_size=[&](u32& w,u32& h){
+        w=0;h=0;
+        if(R_FAILED(nwindowGetDimensions(win,&w,&h))||w<640||h<360||w>3840||h>2160){w=1920;h=1080;}
+    };
+    u32 target_w=0,target_h=0,fb_w=0,fb_h=0;
+    desired_size(target_w,target_h);
+    Framebuffer fb{};
+    if(!open_framebuffer(fb,win,target_w,target_h,fb_w,fb_h)){if(psm_ok)psmExit();return 1;}
+    Flow::SetCardRoot("sdmc:");auto canvas=std::make_unique<SwitchFrontend::Ui::Canvas>();canvas->Resize(int(fb_w),int(fb_h));
+    Menu menu;std::unique_ptr<Job> job;std::unique_ptr<MtpSession> mtp;SwizzleWorker swizzler;
+    int redraw_frames=2;uint64_t last_bg_draw_ms=0;
     bool mtp_dismissed_until_unplug=false,mtp_bg_failed=false,prev_auto_mtp=true;
     bool keep_awake=false;
     uint64_t keep_awake_ping_ms=0;
@@ -494,11 +660,74 @@ int main(int argc,char** argv){
     }
     catch(const std::exception& e){startup_error=true;menu.report(nx2link::tr("Dados preservados","Data preserved","Datos preservados"),std::string(e.what())+nx2link::tr(". Feche o aplicativo para organizar as pastas.",". Close the app to organize the folders.",". Cierra la aplicación para organizar las carpetas."));}
     bool leave=false;
+    SystemStatus last_sys{};
+    uint64_t last_sys_ms=0;
+    auto refresh_system_status=[&](bool force)->bool{
+        const uint64_t now=mtp_status_now_ms();
+        if(!force&&last_sys_ms&&now-last_sys_ms<2000)return false;
+        last_sys_ms=now;
+        SystemStatus cur{};
+        const std::time_t tt=std::time(nullptr);
+        struct tm lt{};
+        if(localtime_r(&tt,&lt)){cur.hour=lt.tm_hour;cur.minute=lt.tm_min;}
+        if(psm_ok){
+            u32 pct=0;
+            if(R_SUCCEEDED(psmGetBatteryChargePercentage(&pct)))cur.battery=int(pct);
+            PsmChargerType ct=PsmChargerType_Unconnected;
+            if(R_SUCCEEDED(psmGetChargerType(&ct)))cur.charging=(ct!=PsmChargerType_Unconnected);
+        }
+        if(cur.hour!=last_sys.hour||cur.minute!=last_sys.minute||cur.battery!=last_sys.battery||cur.charging!=last_sys.charging){
+            last_sys=cur;
+            menu.set_system_status(cur);
+            return true;
+        }
+        return false;
+    };
+    refresh_system_status(true);
+    u64 prev_tick=armGetSystemTick();
+    bool was_animating=false,prev_touch_down=false;
     while(appletMainLoop()){
+        const u64 now_tick=armGetSystemTick();
+        float dt=std::clamp(float(armTicksToNs(now_tick-prev_tick))/1e9f,0.001f,0.05f);
+        prev_tick=now_tick;
+        if(refresh_system_status(false))redraw_frames=std::max(redraw_frames,2);
+        u32 want_w=0,want_h=0;
+        desired_size(want_w,want_h);
+        if(want_w!=target_w||want_h!=target_h){
+            target_w=want_w;target_h=want_h;
+            if(want_w!=fb_w||want_h!=fb_h){
+                framebufferClose(&fb);
+                if(!open_framebuffer(fb,win,want_w,want_h,fb_w,fb_h))break;
+                canvas->Resize(int(fb_w),int(fb_h));
+                menu.reset_font_cache();
+                redraw_frames=2;
+            }
+        }
         padUpdate(&pad);auto bits=padGetButtonsDown(&pad);Keys k;
         k.a=bits&HidNpadButton_A;k.b=bits&HidNpadButton_B;k.x=bits&HidNpadButton_X;k.y=bits&HidNpadButton_Y;k.plus=bits&HidNpadButton_Plus;k.minus=bits&HidNpadButton_Minus;
         k.r=bits&HidNpadButton_R;k.l=bits&HidNpadButton_L;k.zl=bits&HidNpadButton_ZL;k.zr=bits&HidNpadButton_ZR;
-        if(startup_error){if(k.b||k.plus)break;menu.draw(*canvas);if(!present(fb,*canvas))break;continue;}
+        TouchInput touch{};
+        HidTouchScreenState touch_st{};
+        if(hidGetTouchScreenStates(&touch_st,1)>0&&touch_st.count>0){
+            touch.down=true;
+            touch.x=std::clamp(float(touch_st.touches[0].x),0.0f,1280.0f);
+            touch.y=std::clamp(float(touch_st.touches[0].y),0.0f,720.0f);
+        }
+        const bool touch_event=touch.down||prev_touch_down;
+        prev_touch_down=touch.down;
+        if(startup_error){
+            if(k.b||k.plus)break;
+            if(redraw_frames>0||bits!=0){
+                menu.draw(*canvas);
+                const auto pr=present(fb,*canvas,swizzler);
+                if(pr==PresentResult::Error)break;
+                if(pr==PresentResult::Ok&&redraw_frames>0)--redraw_frames;
+                else if(pr==PresentResult::TimedOut)redraw_frames=std::max(redraw_frames,1);
+            }else{
+                svcSleepThread(16'000'000LL);
+            }
+            continue;
+        }
         k.up=bits&HidNpadButton_AnyUp;k.down=bits&HidNpadButton_AnyDown;k.left=bits&HidNpadButton_AnyLeft;k.right=bits&HidNpadButton_AnyRight;
         bool completed_job=false;
         if(job){
@@ -627,7 +856,7 @@ int main(int argc,char** argv){
                     }
                     char lmsg[512]{};
                     const int lrc=lfs_launch(&lg,lmsg,sizeof lmsg);
-                    if(lrc==0){set_keep_awake(false);if(psm_ok)psmExit();framebufferClose(&fb);svcExitProcess();}
+                    if(lrc==0){swizzler.stop();set_keep_awake(false);if(psm_ok)psmExit();framebufferClose(&fb);svcExitProcess();}
                     job->success=false;
                     job->result=lmsg[0]?std::string(lmsg):std::string(menu.tr("Não foi possível iniciar via LayeredFS.","Could not launch via LayeredFS.","No se pudo iniciar con LayeredFS."));
                 }
@@ -721,8 +950,9 @@ int main(int argc,char** argv){
             }
         }
         if(leave)break;
-        if(completed_job)k={};
+        if(completed_job){k={};touch={};}
         auto req=menu.update(k);
+        if(req.action==Action::None&&(touch.down||touch_event))req=menu.update_touch(touch);
         if(req.action==Action::Exit)break;
         if(req.action==Action::StartMtp){
             if(!job){
@@ -786,11 +1016,34 @@ int main(int argc,char** argv){
         if(!job&&!mtp&&!leave&&!docked&&!mtp_bg_failed&&!mtp_dismissed_until_unplug&&menu.auto_mtp_enabled()&&menu.in_library()){
             start_mtp(true);
         }
+        // When waking from idle sleep on a fresh keypress/touch, step the first animation frame by 1/60s instead of a big jump
+        if(!was_animating&&(bits!=0||touch_event))dt=1.0f/60.0f;
+        menu.tick(dt);
+        was_animating=menu.animates();
         // Keep console awake while foreground MTP or any background operation is active (never while idle).
         set_keep_awake(bool(job)||(mtp&&!mtp->background));
-        menu.draw(*canvas);if(!present(fb,*canvas))break;
+        bool need_draw=(redraw_frames>0)||(bits!=0)||touch_event||completed_job||was_animating;
+        if(!need_draw&&(bool(job)||(mtp&&!mtp->background))){
+            const uint64_t now_ms=mtp_status_now_ms();
+            const uint64_t min_ms=(fb_w>1920)?50ull:33ull;
+            if(now_ms-last_bg_draw_ms>=min_ms){need_draw=true;last_bg_draw_ms=now_ms;}
+        }
+        if(need_draw){
+            menu.draw(*canvas);
+            const auto pr=present(fb,*canvas,swizzler);
+            if(pr==PresentResult::Error)break;
+            if(pr==PresentResult::Ok){
+                if(redraw_frames>0)--redraw_frames;
+                if(bits!=0||completed_job)redraw_frames=std::max(redraw_frames,1);
+            }else{
+                redraw_frames=std::max(redraw_frames,1);
+            }
+        }else{
+            svcSleepThread(16'000'000LL);
+        }
     }
     // Do not release shared buffers while a native worker still owns them.
+    swizzler.stop();
     if(mtp){mtp->stop=1;threadWaitForExit(&mtp->thread);threadClose(&mtp->thread);mtp.reset();}
     if(job){job->cancel.store(true);threadWaitForExit(&job->thread);threadClose(&job->thread);}
     set_keep_awake(false);

@@ -12,13 +12,36 @@ static void save(nlauncher::Menu& menu,Canvas& canvas,const std::string& out){
 int main(int argc,char** argv){
     if(argc!=3)return 2;
     Flow::SetCardRoot(argv[1]);std::filesystem::create_directories(argv[2]);
-    nlauncher::Menu menu;Canvas canvas;menu.start();
+    nlauncher::Menu menu;Canvas canvas;canvas.Resize(1920,1080);
+    menu.set_system_status({13,45,88,false});
+    menu.start();
+    // Initial HOME preview (focused on slot 0, showing right 1/4 peeking cover)
     save(menu,canvas,std::string(argv[2])+"/library.ppm");
-    nlauncher::Keys settings;settings.l=true;menu.update(settings);save(menu,canvas,std::string(argv[2])+"/settings.ppm");settings={};settings.b=true;menu.update(settings);
-    nlauncher::Keys key;key.y=true;menu.update(key);save(menu,canvas,std::string(argv[2])+"/options.ppm");
-    key={};key.a=true;menu.update(key);save(menu,canvas,std::string(argv[2])+"/memory.ppm");
-    key={};key.b=true;menu.update(key);
-    key={};key.b=true;menu.update(key);key={};key.minus=true;menu.update(key);save(menu,canvas,std::string(argv[2])+"/folder.ppm");
+    // Scrolled HOME preview: move right 5 times so carousel scrolls to show left 1/4 peek, then left twice to center on a middle tile
+    nlauncher::Keys k;
+    for(int i=0;i<5;++i){k={};k.right=true;menu.update(k);}
+    k={};k.left=true;menu.update(k);k={};k.left=true;menu.update(k);
+    menu.snap_animations();
+    save(menu,canvas,std::string(argv[2])+"/library_scrolled.ppm");
+    // Move back to slot 0 for remaining previews
+    for(int i=0;i<3;++i){k={};k.left=true;menu.update(k);}
+    menu.snap_animations();
+    // Dock focus preview
+    k={};k.down=true;menu.update(k);menu.snap_animations();save(menu,canvas,std::string(argv[2])+"/dock.ppm");
+    // Settings via dock (USB=0, Folder=1, Refresh=2, Settings=3)
+    for(int i=0;i<3;++i){k={};k.right=true;menu.update(k);}
+    k={};k.a=true;menu.update(k);save(menu,canvas,std::string(argv[2])+"/settings.ppm");
+    // Folder picker via Settings row 1 ("Games folder")
+    k={};k.down=true;menu.update(k);k={};k.a=true;menu.update(k);save(menu,canvas,std::string(argv[2])+"/folder.ppm");
+    k={};k.y=true;menu.update(k); // back to Settings
+    k={};k.b=true;menu.update(k); // back to HOME (dock)
+    k={};k.up=true;menu.update(k); // back to game row
+    // Game options via X
+    k={};k.x=true;menu.update(k);save(menu,canvas,std::string(argv[2])+"/options.ppm");
+    // Memory profile (row 2 in SW2 Direct options: Mode=0, Mods=1, Memory=2)
+    k={};k.down=true;menu.update(k);k={};k.down=true;menu.update(k);
+    k={};k.a=true;menu.update(k);save(menu,canvas,std::string(argv[2])+"/memory.ppm");
+    k={};k.b=true;menu.update(k);k={};k.b=true;menu.update(k);
     menu.report("Preparando o jogo","Conferindo módulos e integridade dos arquivos.\nO NUP original permanece intacto.",true,0.42f);
     save(menu,canvas,std::string(argv[2])+"/progress.ppm");
     nlauncher::MtpView mtp{};
