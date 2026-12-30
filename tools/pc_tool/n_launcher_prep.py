@@ -970,13 +970,37 @@ class InstallWorker(QtCore.QThread):
                         lambda: self._cancel,
                         self._mtp_proc,
                     )
+                    # Merge sw2_mode=direct into remote switch/flufinx2/<tid>/game.cfg for Switch 2 .nup (preserving existing keys)
+                    sw2_tid = str(item.info.get("title_id") or "").lower()
+                    if sw2_tid.startswith("04"):
+                        cfg_rel = f"switch/flufinx2/{sw2_tid}/game.cfg"
+                        existing_raw = mtp_backend.read_mtp_file(self.sd_target, cfg_rel)
+                        cfg_kv = sd_manager._parse_kv_text(existing_raw)
+                        cfg_kv["sw2_mode"] = "direct"
+                        cfg_kv.pop("force_lfs", None)
+                        cfg_bytes = "".join(f"{k}={v}\n" for k, v in cfg_kv.items()).encode("utf-8")
+                        with tempfile.NamedTemporaryFile(prefix="flufinx2_gcfg_", delete=False) as tf:
+                            tf.write(cfg_bytes)
+                            tmp_cfg = pathlib.Path(tf.name)
+                        try:
+                            mtp_backend.upload_single_file_to_mtp(
+                                tmp_cfg,
+                                self.sd_target,
+                                cfg_rel,
+                                lambda *_a: None,
+                                lambda: self._cancel,
+                                self._mtp_proc,
+                            )
+                        finally:
+                            tmp_cfg.unlink(missing_ok=True)
+
                     eff_icon = item.effective_icon_path()
-                    if eff_icon and eff_icon.is_file() and item.info.get("title_id"):
+                    if eff_icon and eff_icon.is_file() and sw2_tid:
                         try:
                             mtp_backend.upload_single_file_to_mtp(
                                 eff_icon,
                                 self.sd_target,
-                                f"switch/flufinx2/cache/{item.info['title_id']}.jpg",
+                                f"switch/flufinx2/cache/{sw2_tid}.jpg",
                                 lambda *_a: None,
                                 lambda: self._cancel,
                                 self._mtp_proc,
@@ -1123,9 +1147,22 @@ class InstallWorker(QtCore.QThread):
                 stage_sd = staging_base / f"job_{uuid.uuid4().hex[:10]}"
                 stage_sd.mkdir(parents=True, exist_ok=True)
                 try:
-                    # Preserve any existing remote game.cfg keys (e.g. mode=docked) when nx2-prep updates game.cfg
-                    tid_stage = str(item.info.get("base_title_id") or item.info.get("title_id") or "").lower()
-                    if tid_stage and eff_mode == "direct" and fmt != "nup":
+                    # Preserve any existing remote game.cfg keys (e.g. memory, mods_enabled, mode=docked) when nx2-prep updates game.cfg
+                    if eff_mode == "direct" and fmt == "nup":
+                        tid_stage = str(item.info.get("title_id") or "").lower()
+                        preserve_cfg = tid_stage.startswith("04")
+                    elif eff_mode == "direct":
+                        tid_stage = str(item.info.get("base_title_id") or item.info.get("title_id") or "").lower()
+                        preserve_cfg = bool(tid_stage)
+                    else:
+                        tid_stage = str(item.info.get("base_title_id") or item.info.get("title_id") or "").lower()
+                        if item.selected_program_nca:
+                            for pe in item.info.get("sw1_programs") or []:
+                                if pe.get("nca_name") == item.selected_program_nca and pe.get("title_id"):
+                                    tid_stage = str(pe["title_id"]).lower()
+                                    break
+                        preserve_cfg = tid_stage.startswith("04")
+                    if preserve_cfg and tid_stage:
                         remote_cfg = mtp_backend.read_mtp_file(self.sd_target, f"switch/flufinx2/{tid_stage}/game.cfg")
                         if remote_cfg:
                             local_cfg = stage_sd / "switch" / "flufinx2" / tid_stage / "game.cfg"

@@ -357,6 +357,9 @@ class PcToolTests(unittest.TestCase):
         out_nup = pathlib.Path(done_exfat["output_path"])
         self.assertTrue(out_nup.is_file())
         self.assertTrue((sd_exfat / "switch" / "flufinx2" / "cache" / "0400ee0000005000.jpg").is_file())
+        gcfg_direct = (sd_exfat / "switch" / "flufinx2" / "0400ee0000005000" / "game.cfg").read_text(encoding="utf-8")
+        self.assertIn("sw2_mode=direct", gcfg_direct)
+        self.assertNotIn("force_lfs=", gcfg_direct)
 
         # Verify repacked NUP with FluFiNX2's own probe AND inspect (0 Zstd large files left!)
         if PROBE.is_file():
@@ -423,9 +426,58 @@ class PcToolTests(unittest.TestCase):
         self.assertIn("sys_res_mb=32", info_txt)
         self.assertIn("special_svcs=bt", info_txt)
 
-        # Verify game.cfg has force_lfs=1 for 04... Switch 2 title in LayeredFS mode
+        # Verify game.cfg has force_lfs=1 and no sw2_mode for 04... Switch 2 title in LayeredFS mode
         gcfg = (sd / "switch" / "flufinx2" / "0400ff0000006000" / "game.cfg").read_text(encoding="utf-8")
         self.assertIn("force_lfs=1", gcfg)
+        self.assertNotIn("sw2_mode=", gcfg)
+
+        # Reinstalling the same title in Direct mode clears force_lfs and persists sw2_mode=direct
+        done_dir = run_prep("install", str(src), "--sd", str(sd), "--mode", "direct", "--fs", "exfat")
+        self.assertEqual(done_dir["mode"], "direct")
+        gcfg2 = (sd / "switch" / "flufinx2" / "0400ff0000006000" / "game.cfg").read_text(encoding="utf-8")
+        self.assertIn("sw2_mode=direct", gcfg2)
+        self.assertNotIn("force_lfs=", gcfg2)
+
+        # Reinstalling back in LayeredFS mode restores force_lfs=1 and clears sw2_mode
+        done_lfs2 = run_prep("install", str(src), "--sd", str(sd), "--mode", "layeredfs", "--fs", "exfat")
+        self.assertEqual(done_lfs2["mode"], "layeredfs")
+        gcfg3 = (sd / "switch" / "flufinx2" / "0400ff0000006000" / "game.cfg").read_text(encoding="utf-8")
+        self.assertIn("force_lfs=1", gcfg3)
+        self.assertNotIn("sw2_mode=", gcfg3)
+
+    def test_direct_nup_with_embedded_update_uses_base_title_id_for_cfg(self) -> None:
+        nso_bytes, _ = make_nso()
+        npdm_sw2 = make_npdm(is_64bit=True, aspace=3, sys_res_mb=64, services=["fsp-srv", "hid"])
+        fake_jpg = b"\xff\xd8\xff\xe0UPDTEST\xff\xd9"
+        src = self.root / "Sw2WithUpdate.nup"
+        src.write_bytes(make_nup([
+            {
+                "title_id": 0x0400AB0000007000,
+                "kind": 0,
+                "version": 0,
+                "exefs": {"main": (nso_bytes, 0), "main.npdm": (npdm_sw2, 0)},
+                "romfs": {"base.bin": (b"BASE" * 256, 0)},
+                "meta_tlv": make_meta_tlv("Synthetic SW2 Base", "Test Pub", "1.0.0", fake_jpg, npdm_sw2),
+            },
+            {
+                "title_id": 0x0400AB0000007800,
+                "kind": 1,
+                "version": 0x10000,
+                "exefs": {"main": (nso_bytes, 0), "main.npdm": (npdm_sw2, 0)},
+                "romfs": {"patch.bin": (b"PATCH" * 256, 0)},
+                "meta_tlv": make_meta_tlv("Synthetic SW2 Base", "Test Pub", "1.1.0", fake_jpg, npdm_sw2),
+            },
+        ]))
+        insp = run_prep("inspect", str(src))
+        self.assertEqual(insp["title_id"], "0400ab0000007000")
+        sd = self.root / "sd_sw2_upd"
+        sd.mkdir()
+        done = run_prep("install", str(src), "--sd", str(sd), "--mode", "direct", "--fs", "exfat")
+        self.assertEqual(done["title_id"], "0400ab0000007000")
+        self.assertTrue((sd / "switch" / "flufinx2" / "cache" / "0400ab0000007000.jpg").is_file())
+        gcfg = (sd / "switch" / "flufinx2" / "0400ab0000007000" / "game.cfg").read_text(encoding="utf-8")
+        self.assertIn("sw2_mode=direct", gcfg)
+        self.assertFalse((sd / "switch" / "flufinx2" / "0400ab0000007800").exists())
 
     def test_layeredfs_nup_extracts_embedded_aocs(self) -> None:
         nso_bytes, _ = make_nso()

@@ -9,7 +9,7 @@ Desktop drag-and-drop & CLI utility to prepare Nintendo Switch 2 / Switch 1 back
   - **Multi-program Switch 1 collections** (multiple Program NCAs inside one `.nsp`/`.xci`/`.nsz`) automatically expand into individual selectable game cards so each sub-game can be extracted to its own Title ID folder and launched independently. When a sub-program's `main.npdm` grants `ContentOwnerIds` access to a sibling program (e.g. Program 0) and `exefs/main` references external mount assets (such as `rom0:/...`), PC Prep automatically extracts only those referenced non-conflicting shared files into `game/romfs/`.
   - `.nup` with Title ID `01...` (Switch 1) → **LayeredFS**.
   - `.nup` with Title ID `04...` (Switch 2) → inspects `exefs/main.npdm` (including multi-program ranking `04...001 > 04...000`):
-    - Native Switch 2 titles → **Direct Load** (`.nup` copied to the games folder read from `menu.cfg`).
+    - Native Switch 2 titles → **Direct Load** (`.nup` copied to the games folder read from `menu.cfg`; automatically sets `sw2_mode=direct` in `game.cfg`).
     - Switch 2 Editions whose effective `main.npdm` relies on Switch 1 `nvdrv` graphics (or 32-bit) → **LayeredFS** (automatically sets `force_lfs=1` in `game.cfg`).
   - Every queued game also has a manual mode override (`Auto` / `Direct Load` / `LayeredFS`).
 - **Automatic FAT32 vs exFAT detection** (Linux, Windows, macOS):

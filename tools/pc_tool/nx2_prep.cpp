@@ -582,6 +582,23 @@ public:
         return title;
     }
 
+    // Matches the Switch 2 launcher (nup.cpp) and runtime (nx2_resolve_title_id):
+    // highest-ranked base package title ID, or update title ID masked with ~0xFFF when update-only.
+    uint64_t menu_title_id() const {
+        bool has_base = false;
+        uint64_t title = 0;
+        for (const auto& p : packages_) {
+            if (p.kind == 0) {
+                if (!has_base || pkg_rank(p.title) > pkg_rank(title)) {
+                    title = p.title;
+                    has_base = true;
+                }
+            }
+        }
+        if (has_base) return title;
+        return application_title() & ~0xFFFull;
+    }
+
     bool matches_base(uint64_t pkg_title, uint64_t fallback_title) const {
         bool has_base = false;
         for (const auto& p : packages_) {
@@ -960,8 +977,8 @@ InspectResult inspect_container(const fs::path& input_path, const std::string& k
         res.format = "nup";
         NupReader nup(in);
         auto [pkg, exefs] = nup.program();
-        res.title_id = pkg.title;
-        res.base_title_id = pkg.title & ~0xFFFull;
+        res.title_id = nup.menu_title_id();
+        res.base_title_id = res.title_id & ~0xFFFull;
         res.is_update = (pkg.kind == 1);
         res.is_dlc = (pkg.kind == 2);
 
@@ -2042,6 +2059,16 @@ int cmd_install(int argc, char** argv) {
         NupReader nup(in);
         const auto stats = install_nup_direct(nup, dst_nup, part_size, repack_mode);
 
+        // Persist Switch 2 Direct mode in SD:/switch/flufinx2/<tid>/game.cfg (preserving existing keys)
+        if ((info.title_id >> 56) == 0x04) {
+            const fs::path title_dir = nlauncher_root / hex16(info.title_id);
+            fs::create_directories(title_dir, ec);
+            auto gcfg = read_cfg(title_dir / "game.cfg");
+            gcfg["sw2_mode"] = "direct";
+            gcfg.erase("force_lfs");
+            write_cfg(title_dir / "game.cfg", gcfg);
+        }
+
         std::cout << "{\"type\":\"done\",\"mode\":\"direct\""
                   << ",\"title_id\":\"" << hex16(info.title_id) << "\""
                   << ",\"title\":\"" << json_escape(info.title) << "\""
@@ -2341,12 +2368,6 @@ int cmd_install(int argc, char** argv) {
         // Extract any embedded DLC/AOC packages (kind == 2) into <title_dir>/aoc/<index:04x>/00... + .ok
         const uint64_t aoc_part = custom_part_size ? custom_part_size : nx2link::PartedFile::kFat32PartSize;
         written_bytes += extract_nup_aocs_to_layered(nup, title_dir / "aoc", aoc_part, force, dlcs_installed);
-        // Mark force_lfs=1 in game.cfg when a 04... Switch 2 title is installed for LayeredFS
-        if ((lfs_tid >> 56) == 0x04) {
-            auto gcfg = read_cfg(title_dir / "game.cfg");
-            gcfg["force_lfs"] = "1";
-            write_cfg(title_dir / "game.cfg", gcfg);
-        }
     } else {
         if (resolved_keys.empty()) throw std::runtime_error("prod.keys is required for NSP/NSZ/XCI extraction");
         nx2link::KeySet keys;
@@ -2430,6 +2451,14 @@ int cmd_install(int argc, char** argv) {
             if (!dok) throw std::runtime_error("DLC failed (" + dlc_path + "): " + derr);
             ++dlcs_installed;
         }
+    }
+
+    // Mark force_lfs=1 in game.cfg when a 04... Switch 2 title is installed for LayeredFS (and clear sw2_mode)
+    if ((lfs_tid >> 56) == 0x04) {
+        auto gcfg = read_cfg(title_dir / "game.cfg");
+        gcfg["force_lfs"] = "1";
+        gcfg.erase("sw2_mode");
+        write_cfg(title_dir / "game.cfg", gcfg);
     }
 
     apply_layered_overrides();
